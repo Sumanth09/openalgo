@@ -1,6 +1,6 @@
 from flask import Blueprint, jsonify, request, session
 
-from database.master_contract_status_db import check_if_ready, get_status
+from database.master_contract_status_db import check_if_ready, get_exchange_stats_from_db, get_status
 from utils.auth_utils import (
     MASTER_CONTRACT_BUSY_MESSAGE,
     get_master_contract_cutoff,
@@ -39,7 +39,29 @@ def get_master_contract_status():
         if not broker:
             return jsonify({"status": "error", "message": "No broker session found"}), 401
 
+        # A browser may resume an already-authenticated broker session without
+        # running the OAuth callback again. In that case the login-time
+        # downloader is not called. Never report a stale successful status when
+        # the actual symbol table is empty: start the broker download here.
+        try:
+            exchange_stats = get_exchange_stats_from_db()
+            symbol_count = sum(exchange_stats.values()) if exchange_stats else 0
+        except Exception:
+            logger.exception("Could not verify master-contract rows for %s", broker)
+            symbol_count = 0
+
         status_data = get_status(broker)
+        if symbol_count <= 0 and status_data.get("status") in ("success", "unknown", "pending"):
+            if try_start_master_contract_download(broker, reset_status=True):
+                logger.warning(
+                    "Master-contract status check found an empty symbol table for %s; "
+                    "started a fresh download",
+                    broker,
+                )
+                status_data = get_status(broker)
+            elif is_master_contract_download_running(broker):
+                logger.info("Master-contract download for %s is already running", broker)
+
         return jsonify(status_data), 200
 
     except Exception as e:
