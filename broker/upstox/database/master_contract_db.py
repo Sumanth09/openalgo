@@ -121,6 +121,13 @@ def reformat_symbol(row):
 
 def process_upstox_dataframe(df):
     """Transform one bounded batch of raw Upstox instrument records."""
+    # Filter out NSE_COM instruments, matching the previous importer.
+    df = df[df["segment"] != "NSE_COM"].copy()
+    if df.empty:
+        return pd.DataFrame(columns=[
+            "token", "symbol", "name", "expiry", "strike", "lotsize",
+            "instrumenttype", "exchange", "tick_size", "brsymbol", "brexchange",
+        ])
 
     # Filter out NSE_COM instruments
     df = df[df["segment"] != "NSE_COM"]
@@ -373,11 +380,11 @@ def master_contract_download():
         total = 0
         try:
             SymToken.query.delete(synchronize_session=False)
-            for frame in (first_batch, *()):
-                rows = frame.to_dict(orient="records")
-                if rows:
-                    db_session.bulk_insert_mappings(SymToken, rows)
-                    total += len(rows)
+            rows = first_batch.to_dict(orient="records")
+            if rows:
+                db_session.bulk_insert_mappings(SymToken, rows)
+                total += len(rows)
+            del rows, first_batch
             for frame in batches:
                 rows = frame.to_dict(orient="records")
                 if rows:
