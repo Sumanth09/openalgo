@@ -86,9 +86,13 @@ def download_and_unzip_upstox_data(url, input_path, output_path):
     Downloads the compressed JSON from Upstox, unzips it, and saves it to the specified path.
     """
     logger.info("Downloading Upstox Master Contract")
-    response = requests.get(url, timeout=10)  # timeout after 10 seconds
+    response = requests.get(url, timeout=(10, 120), stream=True)
+    response.raise_for_status()
     with open(input_path, "wb") as f:
-        f.write(response.content)
+        for chunk in response.iter_content(chunk_size=1024 * 1024):
+            if chunk:
+                f.write(chunk)
+    response.close()
     logger.info("Decompressing the JSON file")
     with gzip.open(input_path, "rb") as f_in:
         with open(output_path, "wb") as f_out:
@@ -115,12 +119,8 @@ def reformat_symbol(row):
     return symbol
 
 
-def process_upstox_json(path):
-    """
-    Processes the Upstox JSON file to fit the existing database schema and performs exchange name mapping.
-    """
-    logger.info("Processing Upstox Data")
-    df = pd.read_json(path)
+def process_upstox_dataframe(df):
+    """Transform one bounded batch of raw Upstox instrument records."""
 
     # Filter out NSE_COM instruments
     df = df[df["segment"] != "NSE_COM"]
@@ -322,6 +322,24 @@ def process_upstox_json(path):
     return df
 
 
+def iter_upstox_dataframes(path, batch_size=2000):
+    """Yield transformed instrument batches without loading the full JSON file."""
+    import ijson
+
+    logger.info("Processing Upstox Data in batches of %s", batch_size)
+    batch = []
+    with open(path, "rb") as source:
+        for record in ijson.items(source, "item"):
+            batch.append(record)
+            if len(batch) >= batch_size:
+                yield process_upstox_dataframe(pd.DataFrame.from_records(batch))
+                batch.clear()
+        if batch:
+            yield process_upstox_dataframe(pd.DataFrame.from_records(batch))
+
+
+
+
 def delete_upstox_temp_data(input_path, output_path):
     try:
         # Check if the file exists
@@ -342,23 +360,48 @@ def master_contract_download():
     input_path = "tmp/temp_upstox.json.gz"
     output_path = "tmp/upstox.json"
     try:
+        os.makedirs("tmp", exist_ok=True)
         download_and_unzip_upstox_data(url, input_path, output_path)
-        token_df = process_upstox_json(output_path)
-        delete_upstox_temp_data(input_path, output_path)
-        # token_df['token'] = pd.to_numeric(token_df['token'], errors='coerce').fillna(-1).astype(int)
 
-        # token_df = token_df.drop_duplicates(subset='symbol', keep='first')
+        batches = iter_upstox_dataframes(output_path)
+        first_batch = next(batches, None)
+        if first_batch is None or first_batch.empty:
+            raise ValueError("Upstox master contract contained no usable instrument records")
 
-        delete_symtoken_table()  # Consider the implications of this action
-        copy_from_dataframe(token_df)
+        # Replace the current master in one transaction. If any batch fails,
+        # rollback restores the previous symbol table instead of leaving it empty.
+        total = 0
+        try:
+            SymToken.query.delete(synchronize_session=False)
+            for frame in (first_batch, *()):
+                rows = frame.to_dict(orient="records")
+                if rows:
+                    db_session.bulk_insert_mappings(SymToken, rows)
+                    total += len(rows)
+            for frame in batches:
+                rows = frame.to_dict(orient="records")
+                if rows:
+                    db_session.bulk_insert_mappings(SymToken, rows)
+                    total += len(rows)
+                del rows, frame
+            if total == 0:
+                raise ValueError("Upstox master contract produced zero database rows")
+            db_session.commit()
+        except Exception:
+            db_session.rollback()
+            raise
 
+        logger.info("Upstox master contract replaced successfully: %s instruments", total)
         return socketio.emit(
-            "master_contract_download", {"status": "success", "message": "Successfully Downloaded"}
+            "master_contract_download",
+            {"status": "success", "message": f"Successfully Downloaded {total} instruments"},
         )
-
     except Exception as e:
-        logger.info(f"{str(e)}")
+        db_session.rollback()
+        logger.exception("Upstox master contract download failed")
         return socketio.emit("master_contract_download", {"status": "error", "message": str(e)})
+    finally:
+        delete_upstox_temp_data(input_path, output_path)
 
 
 def search_symbols(symbol, exchange):
