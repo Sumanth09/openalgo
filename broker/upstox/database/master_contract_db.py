@@ -129,9 +129,6 @@ def process_upstox_dataframe(df):
             "instrumenttype", "exchange", "tick_size", "brsymbol", "brexchange",
         ])
 
-    # Filter out NSE_COM instruments
-    df = df[df["segment"] != "NSE_COM"]
-
     # return df
 
     # Assume your JSON structure requires some transformations to match your schema
@@ -349,14 +346,13 @@ def iter_upstox_dataframes(path, batch_size=2000):
 
 def delete_upstox_temp_data(input_path, output_path):
     try:
-        # Check if the file exists
-        if os.path.exists(input_path) and os.path.exists(output_path):
-            # Delete the file
-            os.remove(input_path)
-            os.remove(output_path)
-            logger.info(f"The temporary file {input_path} and {output_path} has been deleted.")
-        else:
-            logger.info(f"The temporary file {input_path} and {output_path} does not exist.")
+        removed = []
+        for path in (input_path, output_path):
+            if os.path.exists(path):
+                os.remove(path)
+                removed.append(path)
+        if removed:
+            logger.info("Deleted Upstox temporary files: %s", ", ".join(removed))
     except Exception as e:
         logger.error(f"An error occurred while deleting the file: {e}")
 
@@ -371,8 +367,11 @@ def master_contract_download():
         download_and_unzip_upstox_data(url, input_path, output_path)
 
         batches = iter_upstox_dataframes(output_path)
-        first_batch = next(batches, None)
-        if first_batch is None or first_batch.empty:
+        # Some initial batches may contain only filtered NSE_COM rows. Skip
+        # empty transformed batches and start with the first usable batch.
+        usable_batches = (frame for frame in batches if not frame.empty)
+        first_batch = next(usable_batches, None)
+        if first_batch is None:
             raise ValueError("Upstox master contract contained no usable instrument records")
 
         # Replace the current master in one transaction. If any batch fails,
@@ -385,7 +384,7 @@ def master_contract_download():
                 db_session.bulk_insert_mappings(SymToken, rows)
                 total += len(rows)
             del rows, first_batch
-            for frame in batches:
+            for frame in usable_batches:
                 rows = frame.to_dict(orient="records")
                 if rows:
                     db_session.bulk_insert_mappings(SymToken, rows)
