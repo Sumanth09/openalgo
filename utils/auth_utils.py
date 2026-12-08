@@ -426,6 +426,23 @@ def start_master_contract_for_login(broker: str) -> str:
     Returns:
         "download", "cached" or "loaded": the path taken.
     """
+    # A previous deployment or interrupted import can leave a successful
+    # download timestamp while the shared symbol table is empty. Never trust
+    # that timestamp as a usable cache: force a fresh broker master download.
+    try:
+        cached_exchange_stats = get_exchange_stats_from_db()
+        cached_symbol_count = sum(cached_exchange_stats.values()) if cached_exchange_stats else 0
+    except Exception:
+        logger.exception("Could not verify cached master-contract symbols")
+        cached_symbol_count = 0
+
+    if cached_symbol_count <= 0:
+        logger.warning(
+            f"No master-contract symbols found for {broker}; forcing a fresh download"
+        )
+        try_start_master_contract_download(broker, reset_status=True)
+        return "download"
+
     # The check reads only the last download time and broker, which
     # resetting the status row does not touch, so it can come first.
     should_download, reason = should_download_master_contract(broker)
