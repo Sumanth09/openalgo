@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Activity, ArrowLeft, RefreshCw, ShieldCheck, Search } from 'lucide-react'
 import { Link } from 'react-router'
+import { webClient } from '@/api/client'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import type { LogContent, LogFile, PythonStrategy, PythonStrategyContent } from '@/types/python-strategy'
 import { Badge } from '@/components/ui/badge'
@@ -11,6 +12,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Input } from '@/components/ui/input'
 
 type Signal = { symbol: string; kind: string; detail: string }
+type PaperPosition = { symbol: string; quantity: number; entry_price: number; last_price: number; entry_time: string }
+type PaperSummary = { total_pnl: number; unrealised_pnl: number; realised_pnl: number; cash_balance: number; portfolio_value: number }
+type PaperState = { status: string; portfolio?: { positions: PaperPosition[]; trades: unknown[] }; summary?: PaperSummary; target_symbols?: string[]; message?: string; warning?: string }
 function parseSignals(log: string): Signal[] {
   const out: Signal[] = []
   let section = ''
@@ -62,6 +66,8 @@ export default function PythonStrategyDashboard() {
   const [error, setError] = useState('')
   const [signalFilter, setSignalFilter] = useState('all')
   const [rankSearch, setRankSearch] = useState('')
+  const [paper, setPaper] = useState<PaperState | null>(null)
+  const [paperError, setPaperError] = useState('')
   const current = strategies.find(s => s.id === id) || null
   const load = async (chosen?: string) => {
     setBusy(true); setError('')
@@ -80,6 +86,20 @@ export default function PythonStrategyDashboard() {
     finally { setBusy(false) }
   }
   useEffect(() => { void load('') }, [])
+  useEffect(() => {
+    let alive = true
+    const refreshPaper = async () => {
+      try {
+        const response = await webClient.get<PaperState>('/nifty500-paper/api/live')
+        if (alive) { setPaper(response.data); setPaperError('') }
+      } catch {
+        if (alive) setPaperError('Paper portfolio status is unavailable. Open the Live Paper dashboard to check it.')
+      }
+    }
+    void refreshPaper()
+    const timer = window.setInterval(() => void refreshPaper(), 60000)
+    return () => { alive = false; window.clearInterval(timer) }
+  }, [])
   useEffect(() => {
     if (!id) return
     let alive = true
@@ -119,6 +139,15 @@ export default function PythonStrategyDashboard() {
           <Card><CardHeader className="pb-2"><CardDescription>Last started</CardDescription><CardTitle className="text-base">{current.last_started ? new Date(current.last_started).toLocaleString('en-IN') : 'Never'}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">Last stopped: {current.last_stopped ? new Date(current.last_stopped).toLocaleString('en-IN') : '—'}</CardContent></Card>
           <Card><CardHeader className="pb-2"><CardDescription>Latest run</CardDescription><CardTitle className="text-base">{(log?.content || '').includes('RUN COMPLETE') ? 'Completed' : log ? 'Log available' : 'No run log'}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">{log?.last_updated ? new Date(log.last_updated).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'No timestamp'}</CardContent></Card>
         </div>
+        <Card className="border-primary/30">
+          <CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle>Paper holdings — BUY status, quantity & P&L</CardTitle><CardDescription>Simulated positions from the NIFTY 500 strategy. No broker orders are placed.</CardDescription></div><Button size="sm" asChild><Link to="/nifty500-paper/live">Open full paper dashboard</Link></Button></div></CardHeader>
+          <CardContent>
+            {paperError ? <p className="text-sm text-muted-foreground">{paperError}</p> : paper?.status === 'success' && paper.portfolio ? <>
+              <div className="mb-3 flex flex-wrap gap-4 text-sm"><span>Cash: <strong>{Number(paper.summary?.cash_balance || 0).toLocaleString('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0})}</strong></span><span>Portfolio: <strong>{Number(paper.summary?.portfolio_value || 0).toLocaleString('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0})}</strong></span><span className={Number(paper.summary?.total_pnl || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}>Total P&L: <strong>{Number(paper.summary?.total_pnl || 0).toLocaleString('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2})}</strong></span></div>
+              {paper.portfolio.positions.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Stock</th><th className="py-2">Status</th><th className="py-2">Qty</th><th className="py-2">Buy price</th><th className="py-2">Latest price</th><th className="py-2">Unrealised P&L</th></tr></thead><tbody>{paper.portfolio.positions.map(pos => { const pnl=(pos.last_price-pos.entry_price)*pos.quantity; return <tr key={pos.symbol} className="border-b"><td className="py-2 font-semibold">{pos.symbol}</td><td className="py-2"><Badge className="bg-emerald-600 text-white">BOUGHT</Badge></td><td className="py-2">{pos.quantity}</td><td className="py-2">₹{pos.entry_price.toFixed(2)}</td><td className="py-2">₹{pos.last_price.toFixed(2)}</td><td className={'py-2 font-semibold '+(pnl>=0?'text-emerald-600':'text-rose-600')}>{pnl.toLocaleString('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2})}</td></tr> })}</tbody></table></div> : <p className="text-sm text-muted-foreground">Paper portfolio is active but has no open positions.</p>}
+            </> : <div className="space-y-2"><p className="text-sm text-muted-foreground">{paper?.message || 'Paper portfolio has not been started yet. Target stocks are recommendations only until you activate paper trading.'}</p><Button size="sm" asChild><Link to="/nifty500-paper/live">Start paper trading / view BUY quantities</Link></Button></div>}
+          </CardContent>
+        </Card>
         <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle className="flex items-center gap-2"><Activity className="h-5 w-5" />Actionable signals</CardTitle><CardDescription>Explicit target, BUY and EXIT messages only. A momentum rank alone is not a BUY.</CardDescription></div><Select value={signalFilter} onValueChange={setSignalFilter}><SelectTrigger className="w-40"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All signals</SelectItem><SelectItem value="buy">BUY only</SelectItem><SelectItem value="exit">EXIT only</SelectItem><SelectItem value="current target">Current targets</SelectItem></SelectContent></Select></div></CardHeader><CardContent>
           {visibleActionable.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Signal</th><th className="py-2">Details</th></tr></thead><tbody>{visibleActionable.map((s,i)=><tr key={s.kind+s.symbol+i} className="border-b last:border-0 hover:bg-muted/50"><td className="py-3 font-semibold">{s.symbol}</td><td className="py-3"><Badge className={s.kind.includes('BUY') ? 'bg-emerald-600 text-white' : s.kind.includes('EXIT') ? 'bg-rose-600 text-white' : 'bg-sky-600 text-white'}>{s.kind}</Badge></td><td className="py-3 text-muted-foreground">{s.detail}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">This run has not published a new target or explicit BUY/EXIT recommendation. The ranked stocks below are candidates only. This strategy changes its target holdings on its 40-session rebalance rule; ranking changes between rebalances do not automatically create trades.</p>}
         </CardContent></Card>
