@@ -30,7 +30,7 @@
 set -u
 
 LAUNCHER_VERSION=1
-GTHREAD_THREADS=64
+GTHREAD_THREADS=16
 # Longer than nginx's 60 second upstream keepalive, so nginx never reuses a
 # connection gunicorn is closing (a webhook POST would otherwise fail).
 KEEP_ALIVE=75
