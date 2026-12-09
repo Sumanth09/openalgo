@@ -20,6 +20,7 @@ import requests
 from flask import Blueprint, Response, jsonify, request, session
 
 from database.auth_db import get_api_key_for_tradingview
+from services.history_service import get_history
 from services.nifty500_paper_engine import run_backtest
 from utils.session import check_session_validity
 
@@ -42,7 +43,6 @@ HEADERS = {
 class BacktestRequest:
     user_id: str
     job_id: str
-    host: str
     api_key: str
     start: str
     end: str
@@ -100,38 +100,24 @@ def _get_universe() -> dict[str, str]:
     raise RuntimeError("Unable to load the current NIFTY 500 constituent list: " + " | ".join(errors))
 
 
-def _fetch_history(host: str, api_key: str, symbol: str, start: str, end: str) -> tuple[str, pd.DataFrame | None]:
-    """Fetch and normalize broker history; tolerate documented provider field aliases."""
-    response = requests.post(
-        host.rstrip("/") + "/api/v1/history",
-        json={"apikey": api_key, "symbol": symbol, "exchange": "NSE",
-              "interval": "D", "start_date": start, "end_date": end},
-        timeout=45,
+def _fetch_history(api_key: str, symbol: str, start: str, end: str) -> tuple[str, pd.DataFrame | None]:
+    """Fetch history through OpenAlgo's in-process service, avoiding a public-URL round trip."""
+    success, payload, status_code = get_history(
+        symbol=symbol,
+        exchange="NSE",
+        interval="D",
+        start_date=start,
+        end_date=end,
+        api_key=api_key,
+        source="api",
+        background=True,
     )
-    if not response.ok:
-        # Preserve the broker/OpenAlgo error body; HTTPError alone hides the cause.
-        try:
-            error_payload = response.json()
-            detail = (
-                error_payload.get("message") or error_payload.get("error")
-                if isinstance(error_payload, dict) else str(error_payload)
-            )
-        except ValueError:
-            detail = response.text[:240]
+    if not success or not isinstance(payload, dict) or payload.get("status") != "success":
+        detail = payload.get("message") or payload.get("error") if isinstance(payload, dict) else str(payload)
         raise RuntimeError(
-            f"{symbol}: history API HTTP {response.status_code}: "
-            f"{str(detail or response.reason)[:240]}"
+            f"{symbol}: OpenAlgo history service returned HTTP {status_code}: "
+            f"{str(detail or 'unknown response')[:240]}"
         )
-    try:
-        payload = response.json()
-    except ValueError as exc:
-        raise RuntimeError(
-            f"{symbol}: history API returned non-JSON content "
-            f"(HTTP {response.status_code}): {response.text[:160]}"
-        ) from exc
-    if not isinstance(payload, dict) or payload.get("status") != "success":
-        detail = (payload.get("message") or payload.get("error")) if isinstance(payload, dict) else str(payload)
-        raise RuntimeError(f"{symbol}: history API did not return success: {detail or 'unknown response'}")
 
     rows = payload.get("data") or []
     if isinstance(rows, dict):
@@ -180,7 +166,7 @@ def _fetch_history(host: str, api_key: str, symbol: str, start: str, end: str) -
 
 
 def _run_job(config: BacktestRequest) -> None:  # noqa: C901, PLR0912
-    user_id, job_id, host, api_key = config.user_id, config.job_id, config.host, config.api_key
+    user_id, job_id, api_key = config.user_id, config.job_id, config.api_key
     start, end, capital, cost_bps = config.start, config.end, config.capital, config.cost_bps
     try:
         _write_job(user_id, job_id, {"id": job_id, "status": "running",
@@ -193,7 +179,7 @@ def _run_job(config: BacktestRequest) -> None:  # noqa: C901, PLR0912
                                      "progress": 2, "message": f"Fetching daily history for {len(symbols)} symbols.",
                                      "universe_size": len(symbols)})
         with ThreadPoolExecutor(max_workers=3) as pool:
-            futures = {pool.submit(_fetch_history, host, api_key, symbol, warmup, end): symbol
+            futures = {pool.submit(_fetch_history, api_key, symbol, warmup, end): symbol
                        for symbol in symbols}
             for i, future in enumerate(as_completed(futures), 1):
                 symbol = futures[future]
@@ -246,10 +232,9 @@ def create_backtest() -> Response | tuple[Response, int]:
     except (TypeError, ValueError) as exc:
         return jsonify({"error": str(exc)}), 400
     job_id = uuid.uuid4().hex
-    host = request.host_url.rstrip("/")
     _write_job(user_id, job_id, {"id": job_id, "status": "queued", "progress": 0,
                                  "message": "Backtest queued."})
-    config = BacktestRequest(user_id, job_id, host, api_key, start.isoformat(),
+    config = BacktestRequest(user_id, job_id, api_key, start.isoformat(),
                              end.isoformat(), capital, cost_bps)
     worker = threading.Thread(target=_run_job, args=(config,), daemon=True)
     worker.start()
