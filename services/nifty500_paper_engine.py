@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import date
 from math import floor, isfinite, sqrt
 from typing import Mapping
 
@@ -71,7 +72,7 @@ def _clean_frames(price_frames: Mapping[str, pd.DataFrame]) -> dict[str, pd.Data
     return clean
 
 
-def rank_symbols(frames, industries, asof):
+def rank_symbols(frames: Mapping[str, pd.DataFrame], industries: Mapping[str, str], asof: date) -> list[str]:
     ranked = []
     for symbol, frame in frames.items():
         hist = frame.loc[frame.index <= asof]
@@ -97,8 +98,14 @@ def rank_symbols(frames, industries, asof):
     return selected
 
 
-def run_backtest(price_frames, industries, start_date, end_date,
-                 starting_capital=100000.0, cost_bps_per_side=10.0):
+def run_backtest(
+    price_frames: Mapping[str, pd.DataFrame],
+    industries: Mapping[str, str],
+    start_date: str | date,
+    end_date: str | date,
+    starting_capital: float = 100000.0,
+    cost_bps_per_side: float = 10.0,
+) -> dict[str, object]:
     """Signals use completed closes; fills occur at the next available session open.
 
     The current constituent list supplied by the caller can introduce survivorship
