@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Activity, ArrowLeft, RefreshCw, ShieldCheck, Search, TrendingUp, TrendingDown } from 'lucide-react'
 import { Link } from 'react-router'
 import { webClient } from '@/api/client'
 import { Badge } from '@/components/ui/badge'
@@ -45,6 +45,8 @@ export default function Nifty500PaperLive() {
   const [savingCapital, setSavingCapital] = useState(false)
   const [error, setError] = useState('')
   const [warning, setWarning] = useState('')
+  const [positionSearch, setPositionSearch] = useState('')
+  const [tradeFilter, setTradeFilter] = useState('ALL')
 
   const apply = useCallback((data: LiveResponse) => {
     if (data.portfolio) {
@@ -107,7 +109,9 @@ export default function Nifty500PaperLive() {
     } finally { setSavingCapital(false) }
   }
 
-  const pnlClass = (v: number) => v > 0 ? 'text-emerald-600 dark:text-emerald-400' : v < 0 ? 'text-rose-600 dark:text-rose-400' : ''
+  const pnlClass = (v: number) => v > 0 ? 'text-emerald-700 dark:text-emerald-400' : v < 0 ? 'text-rose-700 dark:text-rose-400' : ''
+  const visiblePositions = (portfolio?.positions || []).filter(p => p.symbol.toLowerCase().includes(positionSearch.toLowerCase()))
+  const visibleTrades = (portfolio?.trades || []).filter(t => tradeFilter === 'ALL' || t.side === tradeFilter)
 
   return <div className="container mx-auto space-y-6 py-6">
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -145,7 +149,7 @@ export default function Nifty500PaperLive() {
             ['Invested cost', money(summary.invested_cost)],
             ['Market value', money(summary.market_value)],
             ['Return', summary.return_pct.toFixed(2) + '%'],
-          ].map(([label, value]) => <div key={label} className="rounded-lg border p-3"><div className="text-xs text-muted-foreground">{label}</div><div className={label.includes('P&L') || label === 'Return' ? 'mt-1 text-lg font-semibold ' + pnlClass(label === 'Realised P&L' ? summary.realised_pnl : label === 'Unrealised P&L' ? summary.unrealised_pnl : summary.total_pnl) : 'mt-1 text-lg font-semibold'}>{value}</div></div>)}
+          ].map(([label, value]) => <div key={label} className={'rounded-xl border p-4 shadow-sm ' + (label.includes('P&L') || label === 'Return' ? (summary.total_pnl >= 0 ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-rose-500/30 bg-rose-500/5') : 'bg-card')}><div className="text-xs font-medium text-muted-foreground">{label}</div><div className={'mt-2 flex items-center gap-2 text-xl font-bold tabular-nums ' + (label.includes('P&L') || label === 'Return' ? pnlClass(label === 'Realised P&L' ? summary.realised_pnl : label === 'Unrealised P&L' ? summary.unrealised_pnl : summary.total_pnl) : '')}>{label === 'Total P&L' && (summary.total_pnl >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />)}{value}</div></div>)}
         </CardContent>
       </Card>
 
@@ -153,18 +157,18 @@ export default function Nifty500PaperLive() {
         <CardContent className="flex flex-wrap items-end gap-3"><div className="w-full max-w-xs space-y-2"><Label htmlFor="paper-capital">Total capital (₹)</Label><Input id="paper-capital" type="number" min="1000" max="100000000" step="1000" value={capital} onChange={e => setCapital(e.target.value)} /></div><Button variant="outline" onClick={() => void saveCapital()} disabled={savingCapital || Number(capital) < 1000}>{savingCapital ? 'Saving…' : 'Update capital'}</Button><span className="text-xs text-muted-foreground">Estimated charges: {portfolio.cost_bps_per_side ?? 10} bps per side.</span></CardContent>
       </Card>
 
-      <Card><CardHeader><CardTitle>Open positions ({portfolio.positions.length}/5)</CardTitle><CardDescription>Prices and P&L refresh automatically every minute while this page is open.</CardDescription></CardHeader><CardContent>
+      <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle>Open positions ({portfolio.positions.length}/5)</CardTitle><CardDescription>Prices and P&L refresh automatically every minute while this page is open.</CardDescription></div><div className="relative w-full sm:w-56"><Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" /><Input className="pl-8" placeholder="Find a stock" value={positionSearch} onChange={e => setPositionSearch(e.target.value)} /></div></div></CardHeader><CardContent>
         <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="p-2">Stock</th><th className="p-2">BUY time</th><th className="p-2">Qty</th><th className="p-2">Buy price</th><th className="p-2">Latest price</th><th className="p-2">P&L</th><th className="p-2">P&L %</th></tr></thead><tbody>
-          {portfolio.positions.map(p => { const pnl = (p.last_price - p.entry_price) * p.quantity; const pct = p.entry_price ? (p.last_price / p.entry_price - 1) * 100 : 0; return <tr key={p.symbol} className="border-b"><td className="p-2 font-semibold">{p.symbol}</td><td className="p-2">{dateTime(p.entry_time)}</td><td className="p-2">{p.quantity}</td><td className="p-2">{money(p.entry_price)}</td><td className="p-2">{money(p.last_price)}</td><td className={'p-2 font-semibold ' + pnlClass(pnl)}>{money(pnl)}</td><td className={'p-2 ' + pnlClass(pct)}>{pct.toFixed(2)}%</td></tr>})}
+          {visiblePositions.map(p => { const pnl = (p.last_price - p.entry_price) * p.quantity; const pct = p.entry_price ? (p.last_price / p.entry_price - 1) * 100 : 0; return <tr key={p.symbol} className={'border-b hover:bg-muted/50 ' + ((p.last_price - p.entry_price) * p.quantity >= 0 ? 'bg-emerald-500/[0.025]' : 'bg-rose-500/[0.025]')}><td className="p-2 font-semibold">{p.symbol}</td><td className="p-2">{dateTime(p.entry_time)}</td><td className="p-2">{p.quantity}</td><td className="p-2">{money(p.entry_price)}</td><td className="p-2">{money(p.last_price)}</td><td className={'p-2 font-semibold ' + pnlClass(pnl)}>{money(pnl)}</td><td className={'p-2 ' + pnlClass(pct)}>{pct.toFixed(2)}%</td></tr>})}
         </tbody></table></div>
         {!portfolio.positions.length && <p className="py-4 text-sm text-muted-foreground">No open positions.</p>}
       </CardContent></Card>
 
       <Card><CardHeader><CardTitle>Current strategy targets</CardTitle><CardDescription>Positions are changed only when the strategy publishes a different target list.</CardDescription></CardHeader><CardContent className="flex flex-wrap gap-2">{portfolio.target_symbols.map(s => <Badge key={s} variant="secondary">{s}</Badge>)}</CardContent></Card>
 
-      <Card><CardHeader><CardTitle>Paper trade ledger</CardTitle><CardDescription>{portfolio.trades.length} simulated BUY/SELL events. No orders were sent to your broker.</CardDescription></CardHeader><CardContent>
+      <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle>Paper trade ledger</CardTitle><CardDescription>{portfolio.trades.length} simulated BUY/SELL events. No orders were sent to your broker.</CardDescription></div><div className="flex gap-1"><Button size="sm" variant={tradeFilter === 'ALL' ? 'default' : 'outline'} onClick={() => setTradeFilter('ALL')}>All</Button><Button size="sm" variant={tradeFilter === 'BUY' ? 'default' : 'outline'} onClick={() => setTradeFilter('BUY')}>Buys</Button><Button size="sm" variant={tradeFilter === 'SELL' ? 'default' : 'outline'} onClick={() => setTradeFilter('SELL')}>Sells</Button></div></div></CardHeader><CardContent>
         <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="p-2">Action</th><th className="p-2">Stock</th><th className="p-2">Time</th><th className="p-2">Qty</th><th className="p-2">Entry</th><th className="p-2">Exit</th><th className="p-2">Net P&L</th></tr></thead><tbody>
-          {portfolio.trades.slice().reverse().map((t,i) => <tr key={t.symbol + t.side + t.entry_time + i} className="border-b"><td className="p-2"><Badge variant={t.side === 'BUY' ? 'secondary' : 'outline'}>{t.side}</Badge></td><td className="p-2 font-medium">{t.symbol}</td><td className="p-2">{dateTime(t.exit_time || t.entry_time)}</td><td className="p-2">{t.quantity}</td><td className="p-2">{money(t.entry_price)}</td><td className="p-2">{money(t.exit_price)}</td><td className={'p-2 ' + pnlClass(t.net_pnl || 0)}>{t.net_pnl === undefined ? '—' : money(t.net_pnl)}</td></tr>)}
+          {visibleTrades.slice().reverse().map((t,i) => <tr key={t.symbol + t.side + t.entry_time + i} className="border-b"><td className="p-2"><Badge className={t.side === 'BUY' ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}>{t.side}</Badge></td><td className="p-2 font-medium">{t.symbol}</td><td className="p-2">{dateTime(t.exit_time || t.entry_time)}</td><td className="p-2">{t.quantity}</td><td className="p-2">{money(t.entry_price)}</td><td className="p-2">{money(t.exit_price)}</td><td className={'p-2 ' + pnlClass(t.net_pnl || 0)}>{t.net_pnl === undefined ? '—' : money(t.net_pnl)}</td></tr>)}
         </tbody></table></div>
         {!portfolio.trades.length && <p className="py-4 text-sm text-muted-foreground">No simulated trades recorded yet.</p>}
       </CardContent></Card>
