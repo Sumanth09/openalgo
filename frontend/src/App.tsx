@@ -94,6 +94,7 @@ const StrategyPortfolio = lazy(() => import('@/pages/StrategyPortfolio'))
 const PythonStrategyIndex = lazy(() => import('@/pages/python-strategy/PythonStrategyIndex'))
 const PythonStrategyDashboard = lazy(() => import('@/pages/python-strategy/PythonStrategyDashboard'))
 const Nifty500PaperBacktest = lazy(() => import('@/pages/Nifty500PaperBacktest'))
+const Nifty500PaperLive = lazy(() => import('@/pages/Nifty500PaperLive'))
 const NewPythonStrategy = lazy(() => import('@/pages/python-strategy/NewPythonStrategy'))
 const EditPythonStrategy = lazy(() => import('@/pages/python-strategy/EditPythonStrategy'))
 const PythonStrategyLogs = lazy(() => import('@/pages/python-strategy/PythonStrategyLogs'))
@@ -277,6 +278,7 @@ function App() {
                 <Route path="/python" element={<PythonStrategyIndex />} />
                 <Route path="/python/dashboard" element={<PythonStrategyDashboard />} />
                 <Route path="/nifty500-paper" element={<Nifty500PaperBacktest />} />
+                <Route path="/nifty500-paper/live" element={<Nifty500PaperLive />} />
                 <Route path="/python/new" element={<NewPythonStrategy />} />
                 <Route path="/python/:strategyId/edit" element={<EditPythonStrategy />} />
                 <Route path="/python/:strategyId/logs" element={<PythonStrategyLogs />} />
