@@ -23,11 +23,11 @@ function parseSignals(log: string): Signal[] {
     const targetMatch = line.match(/\b(TARGET=|WOULD CONSIDER BUY:|WOULD EXIT:)\s*(.*)$/)
     if (targetMatch) {
       const marker = targetMatch[1]
-      section = marker === 'TARGET=' ? 'Selected target' : marker.startsWith('WOULD EXIT') ? 'Would exit' : 'Consider buy'
+      section = marker === 'TARGET=' ? 'Selected target' : marker.startsWith('WOULD EXIT') ? 'EXIT candidate' : 'BUY candidate'
       const payload = targetMatch[2]
       const list = payload.match(/\[([^\]]*)\]/)?.[1] ?? payload
       const symbols = list.replace(/['"]/g, '').split(',').map(x => x.trim()).filter(x => /^[A-Z0-9][A-Z0-9&_-]{0,19}$/i.test(x))
-      symbols.forEach(symbol => out.push({ symbol: symbol.toUpperCase(), kind: section, detail: marker === 'TARGET=' ? 'Current strategy target; not a broker order' : 'Dry-run recommendation from strategy log' }))
+      symbols.forEach(symbol => out.push({ symbol: symbol.toUpperCase(), kind: section, detail: marker === 'TARGET=' ? 'Current strategy target; not a broker order' : 'Paper recommendation only; no broker order was sent' }))
       continue
     }
 
