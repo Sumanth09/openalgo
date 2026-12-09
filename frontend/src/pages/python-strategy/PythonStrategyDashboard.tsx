@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Activity, ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Activity, ArrowLeft, RefreshCw, ShieldCheck, Search } from 'lucide-react'
 import { Link } from 'react-router'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import type { LogContent, LogFile, PythonStrategy, PythonStrategyContent } from '@/types/python-strategy'
@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Input } from '@/components/ui/input'
 
 type Signal = { symbol: string; kind: string; detail: string }
 function parseSignals(log: string): Signal[] {
@@ -59,6 +60,8 @@ export default function PythonStrategyDashboard() {
   const [log, setLog] = useState<LogContent | null>(null)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
+  const [signalFilter, setSignalFilter] = useState('all')
+  const [rankSearch, setRankSearch] = useState('')
   const current = strategies.find(s => s.id === id) || null
   const load = async (chosen?: string) => {
     setBusy(true); setError('')
@@ -91,7 +94,8 @@ export default function PythonStrategyDashboard() {
   }, [id])
   const signals = useMemo(() => parseSignals(log?.content || ''), [log])
   const actionableSignals = useMemo(() => signals.filter(s => s.kind !== 'Ranked only'), [signals])
-  const rankedSignals = useMemo(() => signals.filter(s => s.kind === 'Ranked only'), [signals])
+  const rankedSignals = useMemo(() => signals.filter(s => s.kind === 'Ranked only' && (!rankSearch || s.symbol.toLowerCase().includes(rankSearch.toLowerCase()))), [signals, rankSearch])
+  const visibleActionable = useMemo(() => actionableSignals.filter(s => signalFilter === 'all' || s.kind.toLowerCase().startsWith(signalFilter)), [actionableSignals, signalFilter])
   const config = useMemo(() => configLines(code?.content || ''), [code])
   const executionOff = /EXECUTE_ORDERS\s*=\s*False|NIFTY500_ENABLE_ANALYZE_ORDERS\s*=\s*["']?NO/i.test(code?.content || '')
   const changeLog = async (name: string) => {
@@ -110,15 +114,15 @@ export default function PythonStrategyDashboard() {
       <div className="flex items-center gap-3"><span className="text-sm font-medium">Strategy</span><Select value={id} onValueChange={setId}><SelectTrigger className="max-w-md"><SelectValue placeholder="Select strategy" /></SelectTrigger><SelectContent>{strategies.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent></Select></div>
       {current && <>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <Card><CardHeader className="pb-2"><CardDescription>Status</CardDescription><CardTitle className="capitalize">{current.status}</CardTitle></CardHeader><CardContent><Badge variant={current.status === 'error' ? 'destructive' : 'secondary'}>{current.status_message || current.status}</Badge></CardContent></Card>
-          <Card><CardHeader className="pb-2"><CardDescription>Schedule</CardDescription><CardTitle>{current.is_scheduled ? 'Scheduled' : 'Not scheduled'}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">{current.schedule_start_time || '—'}{current.schedule_stop_time ? ' – ' + current.schedule_stop_time : ''} · {current.exchange} · {(current.schedule_days || []).join(', ')}</CardContent></Card>
+          <Card className={current.status === 'error' ? 'border-rose-500/50 bg-rose-500/5' : current.status === 'running' ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-sky-500/30 bg-sky-500/5'}><CardHeader className="pb-2"><CardDescription>Status</CardDescription><CardTitle className="capitalize">{current.status}</CardTitle></CardHeader><CardContent><Badge className={current.status === 'error' ? 'bg-rose-600 text-white' : current.status === 'running' ? 'bg-emerald-600 text-white' : 'bg-sky-600 text-white'}>{current.status_message || current.status}</Badge></CardContent></Card>
+          <Card className={current.is_scheduled ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-amber-500/30 bg-amber-500/5'}><CardHeader className="pb-2"><CardDescription>Schedule</CardDescription><CardTitle>{current.is_scheduled ? 'Scheduled' : 'Not scheduled'}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">{current.schedule_start_time || '—'}{current.schedule_stop_time ? ' – ' + current.schedule_stop_time : ''} · {current.exchange} · {(current.schedule_days || []).join(', ')}</CardContent></Card>
           <Card><CardHeader className="pb-2"><CardDescription>Last started</CardDescription><CardTitle className="text-base">{current.last_started ? new Date(current.last_started).toLocaleString('en-IN') : 'Never'}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">Last stopped: {current.last_stopped ? new Date(current.last_stopped).toLocaleString('en-IN') : '—'}</CardContent></Card>
           <Card><CardHeader className="pb-2"><CardDescription>Latest run</CardDescription><CardTitle className="text-base">{(log?.content || '').includes('RUN COMPLETE') ? 'Completed' : log ? 'Log available' : 'No run log'}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">{log?.last_updated ? new Date(log.last_updated).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'No timestamp'}</CardContent></Card>
         </div>
-        <Card><CardHeader><CardTitle className="flex items-center gap-2"><Activity className="h-5 w-5" />Actionable signals</CardTitle><CardDescription>Only explicit target, BUY-consideration and EXIT messages from the strategy log appear here. A momentum rank by itself is not a BUY.</CardDescription></CardHeader><CardContent>
-          {actionableSignals.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Signal</th><th className="py-2">Details</th></tr></thead><tbody>{actionableSignals.map((s,i)=><tr key={s.kind+s.symbol+i} className="border-b last:border-0"><td className="py-2 font-semibold">{s.symbol}</td><td className="py-2"><Badge variant="outline">{s.kind}</Badge></td><td className="py-2 text-muted-foreground">{s.detail}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">This run has not published a new target or explicit BUY/EXIT recommendation. The ranked stocks below are candidates only. This strategy changes its target holdings on its 40-session rebalance rule; ranking changes between rebalances do not automatically create trades.</p>}
+        <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle className="flex items-center gap-2"><Activity className="h-5 w-5" />Actionable signals</CardTitle><CardDescription>Explicit target, BUY and EXIT messages only. A momentum rank alone is not a BUY.</CardDescription></div><Select value={signalFilter} onValueChange={setSignalFilter}><SelectTrigger className="w-40"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All signals</SelectItem><SelectItem value="buy">BUY only</SelectItem><SelectItem value="exit">EXIT only</SelectItem><SelectItem value="current target">Current targets</SelectItem></SelectContent></Select></div></CardHeader><CardContent>
+          {visibleActionable.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Signal</th><th className="py-2">Details</th></tr></thead><tbody>{visibleActionable.map((s,i)=><tr key={s.kind+s.symbol+i} className="border-b last:border-0 hover:bg-muted/50"><td className="py-3 font-semibold">{s.symbol}</td><td className="py-3"><Badge className={s.kind.includes('BUY') ? 'bg-emerald-600 text-white' : s.kind.includes('EXIT') ? 'bg-rose-600 text-white' : 'bg-sky-600 text-white'}>{s.kind}</Badge></td><td className="py-3 text-muted-foreground">{s.detail}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">This run has not published a new target or explicit BUY/EXIT recommendation. The ranked stocks below are candidates only. This strategy changes its target holdings on its 40-session rebalance rule; ranking changes between rebalances do not automatically create trades.</p>}
         </CardContent></Card>
-        <Card><CardHeader><CardTitle>Momentum ranking — candidates only</CardTitle><CardDescription>These stocks passed the ranking filters. They are not active BUY signals unless the strategy also publishes them in the actionable section.</CardDescription></CardHeader><CardContent>
+        <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle>Momentum ranking — candidates only</CardTitle><CardDescription>Ranked stocks are candidates, not active BUY signals.</CardDescription></div><div className="relative w-full sm:w-56"><Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" /><Input className="pl-8" placeholder="Search symbol" value={rankSearch} onChange={e => setRankSearch(e.target.value)} /></div></div></CardHeader><CardContent>
           {rankedSignals.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Group</th><th className="py-2">Metrics</th></tr></thead><tbody>{rankedSignals.map((s,i)=><tr key={s.symbol+i} className="border-b last:border-0"><td className="py-2 font-semibold">{s.symbol}</td><td className="py-2"><Badge variant="outline">Ranked only</Badge></td><td className="py-2 text-muted-foreground">{s.detail}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No momentum ranking rows found in this log.</p>}
         </CardContent></Card>
         <div className="grid gap-4 xl:grid-cols-2">
