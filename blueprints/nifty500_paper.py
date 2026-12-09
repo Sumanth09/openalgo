@@ -311,7 +311,7 @@ def _extract_target_symbols(log_text: str) -> list[str]:
         if not body:
             found = []
             continue
-        symbols = re.findall(r"[A-Z][A-Z0-9&_-]{0,19}", body.upper())
+        symbols = re.findall(r"(?<![A-Z0-9])[A-Z0-9][A-Z0-9&_-]{0,19}(?![A-Z0-9])", body.upper())
         # Keep only comma-separated list tokens; this avoids interpreting prose
         # around the list as symbols.
         found = list(dict.fromkeys(symbols))[:MAX_POSITIONS]
