@@ -108,8 +108,27 @@ def _fetch_history(host: str, api_key: str, symbol: str, start: str, end: str) -
               "interval": "D", "start_date": start, "end_date": end},
         timeout=45,
     )
-    response.raise_for_status()
-    payload = response.json()
+    if not response.ok:
+        # Preserve the broker/OpenAlgo error body; HTTPError alone hides the cause.
+        try:
+            error_payload = response.json()
+            detail = (
+                error_payload.get("message") or error_payload.get("error")
+                if isinstance(error_payload, dict) else str(error_payload)
+            )
+        except ValueError:
+            detail = response.text[:240]
+        raise RuntimeError(
+            f"{symbol}: history API HTTP {response.status_code}: "
+            f"{str(detail or response.reason)[:240]}"
+        )
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{symbol}: history API returned non-JSON content "
+            f"(HTTP {response.status_code}): {response.text[:160]}"
+        ) from exc
     if not isinstance(payload, dict) or payload.get("status") != "success":
         detail = (payload.get("message") or payload.get("error")) if isinstance(payload, dict) else str(payload)
         raise RuntimeError(f"{symbol}: history API did not return success: {detail or 'unknown response'}")
