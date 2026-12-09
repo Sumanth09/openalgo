@@ -13,21 +13,28 @@ type Signal = { symbol: string; kind: string; detail: string }
 function parseSignals(log: string): Signal[] {
   const out: Signal[] = []
   let section = ''
+  let rebalanceDue: boolean | null = null
   for (const raw of log.split(/\r?\n/)) {
     // Strategy log timestamps are prepended to every line. Strip them before
     // looking for section headers, target declarations, or ranked symbols.
     const line = raw.trim().replace(/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+IST\s+/, '')
     if (!line) continue
+    const rebalanceMatch = line.match(/\bREBALANCE_DUE\s*=\s*(True|False)\b/i)
+    if (rebalanceMatch) rebalanceDue = rebalanceMatch[1].toLowerCase() === 'true'
     if (line.includes('TOP 10 RANKED')) { section = 'Ranked'; continue }
 
     const targetMatch = line.match(/\b(TARGET=|WOULD CONSIDER BUY:|WOULD EXIT:)\s*(.*)$/)
     if (targetMatch) {
       const marker = targetMatch[1]
-      section = marker === 'TARGET=' ? 'Selected target' : marker.startsWith('WOULD EXIT') ? 'EXIT candidate' : 'BUY candidate'
+      // WOULD CONSIDER BUY is printed on every run by the current strategy,
+      // including runs where its 40-session rebalance is not due. In that case
+      // the TARGET line above is the existing holding list, not a fresh BUY.
+      if (marker.startsWith('WOULD CONSIDER BUY') && rebalanceDue === false) continue
+      section = marker === 'TARGET=' ? 'Current target' : marker.startsWith('WOULD EXIT') ? 'EXIT candidate' : 'BUY candidate'
       const payload = targetMatch[2]
       const list = payload.match(/\[([^\]]*)\]/)?.[1] ?? payload
       const symbols = list.replace(/['"]/g, '').split(',').map(x => x.trim()).filter(x => /^[A-Z0-9][A-Z0-9&_-]{0,19}$/i.test(x))
-      symbols.forEach(symbol => out.push({ symbol: symbol.toUpperCase(), kind: section, detail: marker === 'TARGET=' ? 'Current strategy target; not a broker order' : 'Paper recommendation only; no broker order was sent' }))
+      symbols.forEach(symbol => out.push({ symbol: symbol.toUpperCase(), kind: section, detail: marker === 'TARGET=' ? (rebalanceDue === false ? 'Existing strategy target; rebalance not due; no new entry' : 'Selected strategy target; not a broker order') : 'Paper recommendation only; no broker order was sent' }))
       continue
     }
 
