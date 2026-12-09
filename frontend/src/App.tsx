@@ -276,7 +276,7 @@ function App() {
                 {/* Phase 6: Python Strategies */}
                 <Route path="/python" element={<PythonStrategyIndex />} />
                 <Route path="/python/dashboard" element={<PythonStrategyDashboard />} />
-               <Route path="/nifty500-paper" element={<Nifty500PaperBacktest />} />
+                <Route path="/nifty500-paper" element={<Nifty500PaperBacktest />} />
                 <Route path="/python/new" element={<NewPythonStrategy />} />
                 <Route path="/python/:strategyId/edit" element={<EditPythonStrategy />} />
                 <Route path="/python/:strategyId/logs" element={<PythonStrategyLogs />} />
