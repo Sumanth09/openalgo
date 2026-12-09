@@ -91,7 +91,7 @@ export default function Nifty500PaperBacktest() {
         <h1 className="text-2xl font-bold">NIFTY 500 Swing — Paper Backtest</h1>
         <p className="text-sm text-muted-foreground">Historical simulation only. No broker orders are placed.</p>
       </div>
-      <Badge variant="outline">NSE cash · Paper only</Badge>
+      <div className="flex items-center gap-2"><Button size="sm" variant="outline" asChild><Link to="/nifty500-paper/live">Live paper portfolio</Link></Button><Badge variant="outline">NSE cash · Paper only</Badge></div>
     </div>
 
     <Card>
