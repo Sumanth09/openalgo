@@ -1,4 +1,5 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import type { FormEvent } from 'react'
 import { Activity, ArrowLeft, Play, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router'
 import { nifty500PaperApi, type Nifty500BacktestJob } from '@/api/nifty500-paper'
