@@ -299,6 +299,18 @@ def _run_dead_process_reaper():
 
 
 @releases_scoped_sessions
+def _run_nifty500_paper_sync():
+    """Keep activated NIFTY 500 paper portfolios in sync without an open browser."""
+    try:
+        from blueprints.nifty500_paper import sync_scheduled_live_paper_portfolios
+        result = sync_scheduled_live_paper_portfolios()
+        if result.get("synced"):
+            logger.info("NIFTY500 paper portfolio background sync: %s", result)
+    except Exception:
+        logger.exception("NIFTY500 paper portfolio background sync failed")
+
+
+@releases_scoped_sessions
 def _run_scheduled_start(strategy_id):
     scheduled_start_strategy(strategy_id)
 
@@ -351,6 +363,16 @@ def init_scheduler():
             replace_existing=True,
         )
         logger.debug("Dead-process reaper scheduled (runs every 60 seconds)")
+
+        # Keep activated paper portfolios updated even when the dashboard is closed.
+        SCHEDULER.add_job(
+            func=_run_nifty500_paper_sync,
+            trigger="interval",
+            seconds=60,
+            id="nifty500_live_paper_sync",
+            replace_existing=True,
+        )
+        logger.debug("NIFTY500 live paper sync scheduled (runs every 60 seconds)")
 
 
 def load_configs():
