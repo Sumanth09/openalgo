@@ -196,7 +196,10 @@ def _run_job(config: BacktestRequest) -> None:  # noqa: C901, PLR0912
                                                  "progress": min(85, 2 + int(83 * i / len(futures))),
                                                  "message": f"Downloaded {i}/{len(futures)} histories; usable {len(frames)}. " + (f"Example rejection: {errors[0]}" if errors and not frames else ""),
                                                  "universe_size": len(symbols), "histories_loaded": len(frames)})
-        required = max(100, math.ceil(0.90 * len(symbols)))
+        # Some current NIFTY 500 constituents may not have broker history
+        # (recent listings, symbol-master gaps, suspensions, or delistings).
+        # Continue with a broad but realistic coverage floor and report every miss.
+        required = max(100, math.ceil(0.85 * len(symbols)))
         if len(frames) < required:
             raise RuntimeError(f"Insufficient history coverage: {len(frames)}/{len(symbols)}; at least {required} required. Sample issues: {' | '.join(errors[:5])}")
         result = run_backtest(frames, industries, start, end, capital, cost_bps)
