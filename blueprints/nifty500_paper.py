@@ -495,6 +495,54 @@ def _apply_live_target(user_id: str, state: dict[str, Any], api_key: str) -> tup
     return state, None
 
 
+def sync_scheduled_live_paper_portfolios() -> dict[str, int]:
+    """Background sync for already-activated paper portfolios; never submits broker orders."""
+    from blueprints.python_strategy import snapshot_strategy_configs
+
+    owners: set[str] = set()
+    synced = 0
+    skipped = 0
+    for strategy_id, config in snapshot_strategy_configs():
+        user_id = str(config.get("user_id") or "")
+        if not user_id or user_id in owners:
+            continue
+        name = str(config.get("name", "")).lower().replace(" ", "")
+        filename = str(config.get("file_name", "")).lower().replace("-", "").replace("_", "")
+        if not (("nifty500" in name and ("swing" in name or "openalgo" in name))
+                or ("nifty500" in filename and "swing" in filename)):
+            continue
+        owners.add(user_id)
+        if _resolve_live_strategy_id(user_id) != strategy_id:
+            continue
+        api_key = get_api_key_for_tradingview(user_id)
+        if not api_key:
+            skipped += 1
+            continue
+        with LIVE_PORTFOLIO_LOCK:
+            state = _read_live_portfolio(user_id)
+            if not state:
+                skipped += 1
+                continue
+            state, target_error = _apply_live_target(user_id, state, api_key)
+            symbols = [str(p["symbol"]).upper() for p in state.get("positions", [])]
+            prices, quote_error = _live_quote_prices(api_key, symbols)
+            if not quote_error:
+                for position in state.get("positions", []):
+                    symbol = str(position["symbol"]).upper()
+                    if symbol in prices:
+                        position["last_price"] = prices[symbol]
+            state["last_refresh"] = datetime.now(timezone.utc).astimezone().isoformat()
+            if target_error:
+                state["last_sync_warning"] = target_error
+            elif quote_error:
+                state["last_sync_warning"] = quote_error
+            else:
+                state.pop("last_sync_warning", None)
+            _write_live_portfolio(user_id, state)
+            synced += 1
+    return {"synced": synced, "skipped": skipped}
+
+
 @nifty500_paper_bp.route("/api/live", methods=["GET"])
 @check_session_validity
 def get_live_paper_portfolio():
