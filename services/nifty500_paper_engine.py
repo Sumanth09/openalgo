@@ -196,7 +196,7 @@ def run_backtest(price_frames, industries, start_date, end_date,
         "cagr_pct": ((ending / capital) ** (365.25 / days) - 1) * 100 if ending > 0 else -100,
         "max_drawdown_pct": float(dd), "closed_trades": len(trades),
         "win_rate_pct": wins / len(trades) * 100 if trades else 0.0,
-        "profit_factor": gross_profit / gross_loss if gross_loss else (float("inf") if gross_profit else 0.0),
+        "profit_factor": gross_profit / gross_loss if gross_loss else ("Infinity" if gross_profit else 0.0),
         "cost_bps_per_side": bps, "symbols_with_history": len(frames),
         "sessions": len(sessions),
     }
