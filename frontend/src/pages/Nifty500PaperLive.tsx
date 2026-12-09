@@ -46,7 +46,7 @@ export default function Nifty500PaperLive() {
   const [error, setError] = useState('')
   const [warning, setWarning] = useState('')
 
-  const apply = (data: LiveResponse) => {
+  const apply = useCallback((data: LiveResponse) => {
     if (data.portfolio) {
       setPortfolio(data.portfolio)
       setSummary(data.summary || null)
@@ -56,7 +56,7 @@ export default function Nifty500PaperLive() {
     if (data.target_symbols) setTargets(data.target_symbols)
     if (data.status === 'not_started') setNotStarted(true)
     setWarning(data.warning || '')
-  }
+  }, [])
 
   const load = useCallback(async (refreshPrices = false) => {
     try {
@@ -71,7 +71,7 @@ export default function Nifty500PaperLive() {
       const err = e as { response?: { data?: { error?: string } }; message?: string }
       setError(err.response?.data?.error || err.message || 'Unable to load the paper portfolio.')
     }
-  }, [])
+  }, [apply])
 
   useEffect(() => {
     void load(true)
