@@ -100,6 +100,32 @@ def _get_universe() -> dict[str, str]:
     raise RuntimeError("Unable to load the current NIFTY 500 constituent list: " + " | ".join(errors))
 
 
+def _history_cache_path(symbol: str, start: str, end: str) -> Path:
+    key = hashlib.sha256(f"{symbol}|{start}|{end}".encode()).hexdigest()
+    return Path(os.getenv("NIFTY500_PAPER_DIR", "/app/db/nifty500_paper")) / "history_cache" / f"{key}.csv"
+
+
+def _load_cached_history(symbol: str, start: str, end: str) -> pd.DataFrame | None:
+    path = _history_cache_path(symbol, start, end)
+    try:
+        if not path.is_file():
+            return None
+        frame = pd.read_csv(path)
+        if {"timestamp", "open", "close"}.issubset(frame.columns) and len(frame) >= 61:
+            return frame
+    except (OSError, ValueError, pd.errors.ParserError):
+        pass
+    return None
+
+
+def _save_cached_history(symbol: str, start: str, end: str, frame: pd.DataFrame) -> None:
+    path = _history_cache_path(symbol, start, end)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    frame.to_csv(tmp, index=False)
+    os.replace(tmp, path)
+
+
 def _fetch_history(api_key: str, symbol: str, start: str, end: str) -> tuple[str, pd.DataFrame | None]:
     """Fetch history through OpenAlgo's in-process service, avoiding a public-URL round trip."""
     success, payload, status_code = get_history(
@@ -175,27 +201,38 @@ def _run_job(config: BacktestRequest) -> None:  # noqa: C901, PLR0912
         warmup = (date.fromisoformat(start) - timedelta(days=160)).isoformat()
         symbols = list(industries)
         frames, errors = {}, []
+        missing = []
+        for symbol in symbols:
+            cached = _load_cached_history(symbol, warmup, end)
+            if cached is not None:
+                frames[symbol] = cached
+            else:
+                missing.append(symbol)
         _write_job(user_id, job_id, {"id": job_id, "status": "running",
-                                     "progress": 2, "message": f"Fetching daily history for {len(symbols)} symbols.",
-                                     "universe_size": len(symbols)})
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            futures = {pool.submit(_fetch_history, api_key, symbol, warmup, end): symbol
-                       for symbol in symbols}
-            for i, future in enumerate(as_completed(futures), 1):
-                symbol = futures[future]
-                try:
-                    key, frame = future.result()
-                    if frame is not None and len(frame) >= 61:
-                        frames[key] = frame
-                    else:
-                        errors.append(f"{symbol}: no usable rows")
-                except (requests.RequestException, ValueError, RuntimeError, KeyError, TypeError) as exc:
-                    errors.append(f"{symbol}: {str(exc)[:180]}")
-                if i % 25 == 0 or i == len(futures):
-                    _write_job(user_id, job_id, {"id": job_id, "status": "running",
-                                                 "progress": min(85, 2 + int(83 * i / len(futures))),
-                                                 "message": f"Downloaded {i}/{len(futures)} histories; usable {len(frames)}. " + (f"Example rejection: {errors[0]}" if errors and not frames else ""),
-                                                 "universe_size": len(symbols), "histories_loaded": len(frames)})
+                                     "progress": 2, "message": f"Using {len(frames)} cached histories; fetching {len(missing)} remaining symbols one at a time.",
+                                     "universe_size": len(symbols), "histories_loaded": len(frames)})
+        for i, symbol in enumerate(missing, 1):
+            try:
+                key, frame = _fetch_history(api_key, symbol, warmup, end)
+                if frame is not None and len(frame) >= 61:
+                    frames[key] = frame
+                    _save_cached_history(key, warmup, end, frame)
+                else:
+                    errors.append(f"{symbol}: no usable rows")
+            except (requests.RequestException, ValueError, RuntimeError, KeyError, TypeError) as exc:
+                detail = str(exc)[:180]
+                errors.append(f"{symbol}: {detail}")
+                # Upstox rate-limit refusals apply to the account, not this
+                # individual symbol. Stop immediately and retain all prior
+                # successful histories in the persistent cache for resumption.
+                if any(token in detail.lower() for token in ("rate limit", "allowance", "brokerbusy", "try again in")):
+                    errors.append("History download paused because Upstox rate limit was reached; retry after its cooldown.")
+                    break
+            if i % 10 == 0 or i == len(missing):
+                _write_job(user_id, job_id, {"id": job_id, "status": "running",
+                                             "progress": min(85, 2 + int(83 * (len(frames) / max(1, len(symbols))))),
+                                             "message": f"Fetched {i}/{len(missing)} uncached histories; usable {len(frames)}/{len(symbols)}.",
+                                             "universe_size": len(symbols), "histories_loaded": len(frames)})
         # Some current NIFTY 500 constituents may not have broker history
         # (recent listings, symbol-master gaps, suspensions, or delistings).
         # Continue with a broad but realistic coverage floor and report every miss.
