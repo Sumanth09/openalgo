@@ -261,7 +261,7 @@ from datetime import datetime, timezone
 
 LIVE_STRATEGY_ID = os.getenv(
     "NIFTY500_LIVE_STRATEGY_ID",
-    "nifty500_swing_openalgo_fixed_1_20261209150111",
+    "nifty500_swing_openalgo_fixed_1_20261209161146",
 )
 LIVE_PORTFOLIO_DIR = Path(os.getenv("NIFTY500_LIVE_DIR", "/app/db/nifty500_paper/live"))
 LIVE_PORTFOLIO_LOCK = threading.RLock()
@@ -293,30 +293,26 @@ def _write_live_portfolio(user_id: str, payload: dict[str, Any]) -> None:
 
 
 def _extract_target_symbols(log_text: str) -> list[str]:
-    """Return the last explicit TARGET / WOULD CONSIDER BUY symbol list."""
+    """Return the last explicit target declaration from timestamped run logs."""
     found: list[str] = []
     for raw in log_text.splitlines():
         line = raw.strip()
-        value = None
-        if line.startswith("WOULD CONSIDER BUY:"):
-            value = line.split(":", 1)[1].strip()
-        elif line.startswith("TARGET="):
-            value = line.split("=", 1)[1].strip()
-        if value is None:
-            continue
-        match = re.search(r"\[([^\]]*)\]", value)
+        # OpenAlgo writes an IST timestamp before each script log message.
+        line = re.sub(r"^\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+IST\\s+", "", line)
+        match = re.search(r"\\b(?:WOULD CONSIDER BUY:|TARGET=)\\s*(.*)$", line)
         if not match:
             continue
-        body = match.group(1).strip()
+        value = match.group(1).strip()
+        list_match = re.search(r"\\[([^\\]]*)\\]", value)
+        if not list_match:
+            continue
+        body = list_match.group(1).strip()
         if not body:
             found = []
             continue
         symbols = re.findall(r"(?<![A-Z0-9])[A-Z0-9][A-Z0-9&_-]{0,19}(?![A-Z0-9])", body.upper())
-        # Keep only comma-separated list tokens; this avoids interpreting prose
-        # around the list as symbols.
         found = list(dict.fromkeys(symbols))[:MAX_POSITIONS]
     return found
-
 
 def _latest_strategy_target(user_id: str) -> tuple[list[str], str | None, str | None]:
     from blueprints.python_strategy import LOGS_DIR, verify_strategy_ownership
