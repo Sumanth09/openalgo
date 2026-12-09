@@ -259,10 +259,29 @@ def get_backtest(job_id: str) -> Response | tuple[Response, int]:
 import re
 from datetime import datetime, timezone
 
-LIVE_STRATEGY_ID = os.getenv(
-    "NIFTY500_LIVE_STRATEGY_ID",
-    "nifty500_swing_openalgo_fixed_1_20261209161146",
-)
+LIVE_STRATEGY_ID = os.getenv("NIFTY500_LIVE_STRATEGY_ID") or None
+
+def _resolve_live_strategy_id(user_id: str) -> str | None:
+    """Find the user's latest NIFTY500 swing strategy; uploads get a new ID."""
+    from blueprints.python_strategy import snapshot_strategy_configs
+
+    if LIVE_STRATEGY_ID:
+        from blueprints.python_strategy import verify_strategy_ownership
+        owned, _ = verify_strategy_ownership(LIVE_STRATEGY_ID, user_id, return_config=True)
+        return LIVE_STRATEGY_ID if owned else None
+
+    candidates = []
+    for strategy_id, config in snapshot_strategy_configs():
+        owner = config.get("user_id")
+        if owner and owner != user_id:
+            continue
+        name = str(config.get("name", "")).lower().replace(" ", "")
+        filename = str(config.get("file_name", "")).lower().replace("-", "").replace("_", "")
+        if "nifty500" in name and ("swing" in name or "openalgo" in name):
+            candidates.append(strategy_id)
+        elif "nifty500" in filename and "swing" in filename:
+            candidates.append(strategy_id)
+    return sorted(set(candidates), reverse=True)[0] if candidates else None
 LIVE_PORTFOLIO_DIR = Path(os.getenv("NIFTY500_LIVE_DIR", "/app/db/nifty500_paper/live"))
 LIVE_PORTFOLIO_LOCK = threading.RLock()
 LIVE_COST_BPS_PER_SIDE = 10.0
@@ -317,7 +336,10 @@ def _extract_target_symbols(log_text: str) -> list[str]:
 def _latest_strategy_target(user_id: str) -> tuple[list[str], str | None, str | None]:
     from blueprints.python_strategy import LOGS_DIR, verify_strategy_ownership
 
-    owned, detail = verify_strategy_ownership(LIVE_STRATEGY_ID, user_id, return_config=True)
+    strategy_id = _resolve_live_strategy_id(user_id)
+    if not strategy_id:
+        return [], None, "No accessible NIFTY 500 swing strategy was found. Check the Python Strategies list."
+    owned, detail = verify_strategy_ownership(strategy_id, user_id, return_config=True)
     if not owned:
         return [], None, "The configured NIFTY 500 Python strategy was not found or is not accessible."
     config = detail if isinstance(detail, dict) else {}
@@ -326,7 +348,7 @@ def _latest_strategy_target(user_id: str) -> tuple[list[str], str | None, str | 
     if "nifty500" not in strategy_name.replace(" ", "") and "nifty500" not in strategy_file.replace("-", ""):
         return [], None, "The configured strategy ID does not identify the NIFTY 500 strategy."
     files = sorted(
-        LOGS_DIR.glob(f"{LIVE_STRATEGY_ID}_*.log"),
+        LOGS_DIR.glob(f"{strategy_id}_*.log"),
         key=lambda item: item.stat().st_mtime,
         reverse=True,
     )
@@ -484,7 +506,7 @@ def get_live_paper_portfolio():
     if not state:
         target, _, target_error = _latest_strategy_target(user_id)
         return jsonify({
-            "status": "not_started", "strategy_id": LIVE_STRATEGY_ID,
+            "status": "not_started", "strategy_id": _resolve_live_strategy_id(user_id),
             "target_symbols": target, "message": target_error,
             "paper_only": True,
         })
@@ -543,7 +565,7 @@ def activate_live_paper_portfolio():
         if not positions:
             return jsonify({"error": "No shares could be allocated at the current prices. Increase capital and retry."}), 409
         state = {
-            "strategy_id": LIVE_STRATEGY_ID, "strategy_name": "NIFTY 500 Swing Signal Engine",
+            "strategy_id": _resolve_live_strategy_id(user_id), "strategy_name": "NIFTY 500 Swing Signal Engine",
             "capital": capital, "cash_balance": cash, "positions": positions,
             "trades": trades, "realised_pnl": 0.0, "target_symbols": target,
             "last_signal_signature": signature, "created_at": now,
