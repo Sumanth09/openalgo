@@ -14,21 +14,29 @@ function parseSignals(log: string): Signal[] {
   const out: Signal[] = []
   let section = ''
   for (const raw of log.split(/\r?\n/)) {
-    const line = raw.trim()
+    // Strategy log timestamps are prepended to every line. Strip them before
+    // looking for section headers, target declarations, or ranked symbols.
+    const line = raw.trim().replace(/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+IST\s+/, '')
+    if (!line) continue
     if (line.includes('TOP 10 RANKED')) { section = 'Ranked'; continue }
-    if (line.startsWith('TARGET=')) section = 'Selected'
-    if (line.startsWith('WOULD CONSIDER BUY:')) section = 'Consider buy'
-    if (line.startsWith('WOULD EXIT:')) section = 'Would exit'
-    if (['TARGET=', 'WOULD CONSIDER BUY:', 'WOULD EXIT:'].some(x => line.startsWith(x))) {
-      const values = line.slice(line.indexOf(':') + 1).replace(/[=\[\]'"]/g, '').split(',').map(x => x.trim()).filter(Boolean)
-      values.forEach(symbol => out.push({ symbol, kind: section, detail: 'Dry-run recommendation from strategy log' }))
+
+    const targetMatch = line.match(/\b(TARGET=|WOULD CONSIDER BUY:|WOULD EXIT:)\s*(.*)$/)
+    if (targetMatch) {
+      const marker = targetMatch[1]
+      section = marker === 'TARGET=' ? 'Selected target' : marker.startsWith('WOULD EXIT') ? 'Would exit' : 'Consider buy'
+      const payload = targetMatch[2]
+      const list = payload.match(/\[([^\]]*)\]/)?.[1] ?? payload
+      const symbols = list.replace(/['"]/g, '').split(',').map(x => x.trim()).filter(x => /^[A-Z0-9][A-Z0-9&_-]{0,19}$/i.test(x))
+      symbols.forEach(symbol => out.push({ symbol: symbol.toUpperCase(), kind: section, detail: marker === 'TARGET=' ? 'Current strategy target; not a broker order' : 'Dry-run recommendation from strategy log' }))
       continue
     }
+
     if (section === 'Ranked' && line.includes('|') && line.includes('score=')) {
       const p = line.split('|').map(x => x.trim())
-      out.push({ symbol: p[0], kind: section, detail: p.slice(1).join(' · ') })
+      const symbol = p[0].match(/^[A-Z0-9][A-Z0-9&_-]{0,19}$/i)?.[0]
+      if (symbol) out.push({ symbol: symbol.toUpperCase(), kind: 'Ranked only', detail: p.slice(1).join(' · ') })
     }
-    if (line.startsWith('RUN COMPLETE')) section = ''
+    if (line.includes('RUN COMPLETE')) section = ''
   }
   return out
 }
