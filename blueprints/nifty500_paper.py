@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import os
@@ -10,15 +11,17 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from io import StringIO
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import requests
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, Response, jsonify, request, session
 
 from database.auth_db import get_api_key_for_tradingview
-from utils.session import check_session_validity
 from services.nifty500_paper_engine import run_backtest
+from utils.session import check_session_validity
 
 nifty500_paper_bp = Blueprint("nifty500_paper_bp", __name__, url_prefix="/nifty500-paper")
 JOBS_DIR = Path(os.getenv("NIFTY500_PAPER_DIR", "/app/db/nifty500_paper")) / "backtests"
@@ -28,17 +31,31 @@ NSE_URLS = (
     "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
     "https://www.niftyindices.com/Index_Constituent/ind_nifty500list.csv",
 )
-HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*;q=0.8",
-           "Referer": "https://www.nseindia.com/"}
+HEADERS = {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "text/csv,*/*;q=0.8",
+    "Referer": "https://www.nseindia.com/",
+}
+
+
+@dataclass(frozen=True)
+class BacktestRequest:
+    user_id: str
+    job_id: str
+    host: str
+    api_key: str
+    start: str
+    end: str
+    capital: float
+    cost_bps: float
 
 
 def _job_path(user_id: str, job_id: str) -> Path:
-    import hashlib
     owner = hashlib.sha256(str(user_id).encode()).hexdigest()
     return JOBS_DIR / owner / f"{job_id}.json"
 
 
-def _write_job(user_id, job_id, payload):
+def _write_job(user_id: str, job_id: str, payload: dict[str, Any]) -> None:
     path = _job_path(user_id, job_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -47,7 +64,7 @@ def _write_job(user_id, job_id, payload):
         os.replace(tmp, path)
 
 
-def _read_job(user_id, job_id):
+def _read_job(user_id: str, job_id: str) -> dict[str, Any] | None:
     if not job_id.isalnum():
         return None
     path = _job_path(user_id, job_id)
@@ -59,7 +76,7 @@ def _read_job(user_id, job_id):
         return None
 
 
-def _get_universe():
+def _get_universe() -> dict[str, str]:
     errors = []
     for url in NSE_URLS:
         try:
@@ -78,12 +95,12 @@ def _get_universe():
             if len(result) < 450:
                 raise ValueError(f"Incomplete NIFTY 500 universe ({len(result)} symbols)")
             return result
-        except Exception as exc:
+        except (requests.RequestException, ValueError, KeyError) as exc:
             errors.append(str(exc))
     raise RuntimeError("Unable to load the current NIFTY 500 constituent list: " + " | ".join(errors))
 
 
-def _fetch_history(host, api_key, symbol, start, end):
+def _fetch_history(host: str, api_key: str, symbol: str, start: str, end: str) -> tuple[str, pd.DataFrame | None]:
     response = requests.post(
         host.rstrip("/") + "/api/v1/history",
         json={"apikey": api_key, "symbol": symbol, "exchange": "NSE",
@@ -102,7 +119,9 @@ def _fetch_history(host, api_key, symbol, start, end):
     return symbol, frame[["timestamp", "open", "close"]]
 
 
-def _run_job(user_id, job_id, host, api_key, start, end, capital, cost_bps):
+def _run_job(config: BacktestRequest) -> None:  # noqa: C901, PLR0912
+    user_id, job_id, host, api_key = config.user_id, config.job_id, config.host, config.api_key
+    start, end, capital, cost_bps = config.start, config.end, config.capital, config.cost_bps
     try:
         _write_job(user_id, job_id, {"id": job_id, "status": "running",
                                      "progress": 0, "message": "Loading current NIFTY 500 constituents."})
@@ -124,7 +143,7 @@ def _run_job(user_id, job_id, host, api_key, start, end, capital, cost_bps):
                         frames[key] = frame
                     else:
                         errors.append(symbol)
-                except Exception:
+                except (requests.RequestException, ValueError, RuntimeError, KeyError, TypeError):
                     errors.append(symbol)
                 if i % 25 == 0 or i == len(futures):
                     _write_job(user_id, job_id, {"id": job_id, "status": "running",
@@ -140,14 +159,14 @@ def _run_job(user_id, job_id, host, api_key, start, end, capital, cost_bps):
                                   "coverage_pct": round(len(frames) / len(symbols) * 100, 2)}
         _write_job(user_id, job_id, {"id": job_id, "status": "completed", "progress": 100,
                                      "message": "Backtest completed.", "result": result})
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         _write_job(user_id, job_id, {"id": job_id, "status": "failed", "progress": 100,
                                      "message": str(exc)[:500]})
 
 
 @nifty500_paper_bp.route("/api/backtests", methods=["POST"])
 @check_session_validity
-def create_backtest():
+def create_backtest() -> Response | tuple[Response, int]:
     user_id = session.get("user")
     api_key = get_api_key_for_tradingview(user_id) if user_id else None
     if not user_id or not api_key:
@@ -170,16 +189,16 @@ def create_backtest():
     host = request.host_url.rstrip("/")
     _write_job(user_id, job_id, {"id": job_id, "status": "queued", "progress": 0,
                                  "message": "Backtest queued."})
-    worker = threading.Thread(target=_run_job,
-                              args=(user_id, job_id, host, api_key, start.isoformat(),
-                                    end.isoformat(), capital, cost_bps), daemon=True)
+    config = BacktestRequest(user_id, job_id, host, api_key, start.isoformat(),
+                             end.isoformat(), capital, cost_bps)
+    worker = threading.Thread(target=_run_job, args=(config,), daemon=True)
     worker.start()
     return jsonify({"job_id": job_id, "status": "queued"}), 202
 
 
 @nifty500_paper_bp.route("/api/backtests/<job_id>", methods=["GET"])
 @check_session_validity
-def get_backtest(job_id):
+def get_backtest(job_id: str) -> Response | tuple[Response, int]:
     user_id = session.get("user")
     job = _read_job(user_id, job_id) if user_id else None
     if job is None:
