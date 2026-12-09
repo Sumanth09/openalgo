@@ -249,3 +249,360 @@ def get_backtest(job_id: str) -> Response | tuple[Response, int]:
     if job is None:
         return jsonify({"error": "Backtest job not found."}), 404
     return jsonify(job)
+
+
+# ---------------------------------------------------------------------------
+# Persistent live paper portfolio for the hosted NIFTY 500 swing strategy.
+# This module reads the strategy's own recommendation log and broker quotes,
+# but deliberately contains no order-placement imports or calls.
+# ---------------------------------------------------------------------------
+import re
+from datetime import datetime, timezone
+
+LIVE_STRATEGY_ID = os.getenv(
+    "NIFTY500_LIVE_STRATEGY_ID",
+    "nifty500_swing_openalgo_fixed_1_20261209150111",
+)
+LIVE_PORTFOLIO_DIR = Path(os.getenv("NIFTY500_LIVE_DIR", "/app/db/nifty500_paper/live"))
+LIVE_PORTFOLIO_LOCK = threading.RLock()
+LIVE_COST_BPS_PER_SIDE = 10.0
+
+
+def _live_portfolio_path(user_id: str) -> Path:
+    owner = hashlib.sha256(str(user_id).encode()).hexdigest()
+    return LIVE_PORTFOLIO_DIR / f"{owner}.json"
+
+
+def _read_live_portfolio(user_id: str) -> dict[str, Any] | None:
+    path = _live_portfolio_path(user_id)
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_live_portfolio(user_id: str, payload: dict[str, Any]) -> None:
+    path = _live_portfolio_path(user_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _extract_target_symbols(log_text: str) -> list[str]:
+    """Return the last explicit TARGET / WOULD CONSIDER BUY symbol list."""
+    found: list[str] = []
+    for raw in log_text.splitlines():
+        line = raw.strip()
+        value = None
+        if line.startswith("WOULD CONSIDER BUY:"):
+            value = line.split(":", 1)[1].strip()
+        elif line.startswith("TARGET="):
+            value = line.split("=", 1)[1].strip()
+        if value is None:
+            continue
+        match = re.search(r"\[([^\]]*)\]", value)
+        if not match:
+            continue
+        body = match.group(1).strip()
+        if not body:
+            found = []
+            continue
+        symbols = re.findall(r"[A-Z][A-Z0-9&_-]{0,19}", body.upper())
+        # Keep only comma-separated list tokens; this avoids interpreting prose
+        # around the list as symbols.
+        found = list(dict.fromkeys(symbols))[:MAX_POSITIONS]
+    return found
+
+
+def _latest_strategy_target(user_id: str) -> tuple[list[str], str | None, str | None]:
+    from blueprints.python_strategy import LOGS_DIR, verify_strategy_ownership
+
+    owned, detail = verify_strategy_ownership(LIVE_STRATEGY_ID, user_id, return_config=True)
+    if not owned:
+        return [], None, "The configured NIFTY 500 Python strategy was not found or is not accessible."
+    config = detail if isinstance(detail, dict) else {}
+    strategy_name = str(config.get("name", "")).lower()
+    strategy_file = str(config.get("file_name", "")).lower()
+    if "nifty500" not in strategy_name.replace(" ", "") and "nifty500" not in strategy_file.replace("-", ""):
+        return [], None, "The configured strategy ID does not identify the NIFTY 500 strategy."
+    files = sorted(
+        LOGS_DIR.glob(f"{LIVE_STRATEGY_ID}_*.log"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
+    for log_file in files:
+        try:
+            content = log_file.read_text(encoding="utf-8", errors="replace")
+            symbols = _extract_target_symbols(content)
+            if symbols:
+                signature = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                return symbols, signature, None
+        except OSError:
+            continue
+    return [], None, "No explicit target list was found in the strategy's latest run logs. Run the Python strategy once and refresh."
+
+
+def _live_quote_prices(api_key: str, symbols: list[str]) -> tuple[dict[str, float], str | None]:
+    if not symbols:
+        return {}, None
+    from services.quotes_service import get_multiquotes
+
+    ok, payload, status_code = get_multiquotes(
+        [{"symbol": symbol, "exchange": "NSE"} for symbol in symbols],
+        api_key=api_key,
+    )
+    if not ok or not isinstance(payload, dict):
+        message = payload.get("message") if isinstance(payload, dict) else None
+        return {}, str(message or f"Quote service failed (HTTP {status_code}).")
+    prices: dict[str, float] = {}
+    for row in payload.get("results", []):
+        if not isinstance(row, dict):
+            continue
+        symbol = str(row.get("symbol", "")).upper()
+        data = row.get("data") if isinstance(row.get("data"), dict) else row
+        raw = data.get("ltp", data.get("last_price", data.get("lastPrice")))
+        try:
+            price = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if symbol and math.isfinite(price) and price > 0:
+            prices[symbol] = price
+    missing = [symbol for symbol in symbols if symbol not in prices]
+    if missing:
+        return prices, "Live price unavailable for: " + ", ".join(missing)
+    return prices, None
+
+
+def _live_summary(state: dict[str, Any]) -> dict[str, Any]:
+    positions = state.get("positions", [])
+    invested = sum(float(p["entry_price"]) * int(p["quantity"]) for p in positions)
+    market_value = sum(float(p.get("last_price", p["entry_price"])) * int(p["quantity"]) for p in positions)
+    unrealised = sum(
+        (float(p.get("last_price", p["entry_price"])) - float(p["entry_price"])) * int(p["quantity"])
+        for p in positions
+    )
+    realised = float(state.get("realised_pnl", 0.0))
+    capital = float(state.get("capital", 0.0))
+    total_pnl = realised + unrealised
+    return {
+        "capital": capital,
+        "cash_balance": float(state.get("cash_balance", 0.0)),
+        "invested_cost": invested,
+        "market_value": market_value,
+        "portfolio_value": float(state.get("cash_balance", 0.0)) + market_value,
+        "realised_pnl": realised,
+        "unrealised_pnl": unrealised,
+        "total_pnl": total_pnl,
+        "return_pct": (total_pnl / capital * 100.0) if capital > 0 else 0.0,
+    }
+
+
+def _apply_live_target(user_id: str, state: dict[str, Any], api_key: str) -> tuple[dict[str, Any], str | None]:
+    target, signature, target_error = _latest_strategy_target(user_id)
+    if target_error:
+        return state, target_error
+    old_target = state.get("target_symbols", [])
+    if target == old_target:
+        if signature:
+            state["last_signal_signature"] = signature
+        return state, None
+
+    current_symbols = [str(p["symbol"]).upper() for p in state.get("positions", [])]
+    quote_symbols = list(dict.fromkeys(current_symbols + target))
+    prices, quote_error = _live_quote_prices(api_key, quote_symbols)
+    if quote_error:
+        return state, quote_error
+
+    rate = LIVE_COST_BPS_PER_SIDE / 10000.0
+    positions = {str(p["symbol"]).upper(): p for p in state.get("positions", [])}
+    now = datetime.now(timezone.utc).astimezone().isoformat()
+
+    # Exit only holdings removed from the new strategy target.
+    for symbol in list(positions):
+        if symbol in target:
+            continue
+        pos = positions[symbol]
+        exit_price = prices[symbol]
+        qty = int(pos["quantity"])
+        entry_price = float(pos["entry_price"])
+        gross = (exit_price - entry_price) * qty
+        charges = (entry_price + exit_price) * qty * rate
+        net = gross - charges
+        state["cash_balance"] = float(state["cash_balance"]) + exit_price * qty * (1 - rate)
+        state["realised_pnl"] = float(state.get("realised_pnl", 0.0)) + net
+        state.setdefault("trades", []).append({
+            "symbol": symbol, "side": "SELL", "quantity": qty,
+            "entry_time": pos.get("entry_time"), "exit_time": now,
+            "entry_price": entry_price, "exit_price": exit_price,
+            "gross_pnl": gross, "estimated_charges": charges, "net_pnl": net,
+        })
+        del positions[symbol]
+
+    # New holdings use one-fifth of the configured capital; existing holdings
+    # retain their actual quantities and entry prices when capital is edited.
+    slot_budget = float(state["capital"]) / MAX_POSITIONS
+    for symbol in target:
+        if symbol in positions or len(positions) >= MAX_POSITIONS:
+            continue
+        entry_price = prices[symbol]
+        available = min(slot_budget, float(state["cash_balance"]))
+        quantity = math.floor(available / (entry_price * (1 + rate)))
+        if quantity < 1:
+            continue
+        cost = quantity * entry_price
+        charges = cost * rate
+        state["cash_balance"] = float(state["cash_balance"]) - cost - charges
+        positions[symbol] = {
+            "symbol": symbol, "industry": "NIFTY 500 strategy",
+            "quantity": quantity, "entry_time": now,
+            "entry_price": entry_price, "last_price": entry_price,
+            "signal": "BUY",
+        }
+        state.setdefault("trades", []).append({
+            "symbol": symbol, "side": "BUY", "quantity": quantity,
+            "entry_time": now, "entry_price": entry_price,
+            "estimated_entry_charges": charges,
+        })
+
+    state["positions"] = list(positions.values())
+    state["target_symbols"] = target
+    state["last_signal_signature"] = signature
+    state["last_rebalance_at"] = now
+    return state, None
+
+
+@nifty500_paper_bp.route("/api/live", methods=["GET"])
+@check_session_validity
+def get_live_paper_portfolio():
+    user_id = session.get("user")
+    if not user_id:
+        return jsonify({"error": "Session expired."}), 401
+    with LIVE_PORTFOLIO_LOCK:
+        state = _read_live_portfolio(user_id)
+    if not state:
+        target, _, target_error = _latest_strategy_target(user_id)
+        return jsonify({
+            "status": "not_started", "strategy_id": LIVE_STRATEGY_ID,
+            "target_symbols": target, "message": target_error,
+            "paper_only": True,
+        })
+    return jsonify({"status": "success", "portfolio": state,
+                    "summary": _live_summary(state), "paper_only": True})
+
+
+@nifty500_paper_bp.route("/api/live/activate", methods=["POST"])
+@check_session_validity
+def activate_live_paper_portfolio():
+    user_id = session.get("user")
+    api_key = get_api_key_for_tradingview(user_id) if user_id else None
+    if not user_id or not api_key:
+        return jsonify({"error": "An OpenAlgo API key is required for live market quotes."}), 400
+    body = request.get_json(silent=True) or {}
+    try:
+        capital = float(body.get("capital", 100000))
+        if not math.isfinite(capital) or not 1000 <= capital <= 100000000:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({"error": "Capital must be between ₹1,000 and ₹10,00,00,000."}), 400
+
+    with LIVE_PORTFOLIO_LOCK:
+        if _read_live_portfolio(user_id):
+            return jsonify({"error": "Paper portfolio is already active."}), 409
+        target, signature, target_error = _latest_strategy_target(user_id)
+        if target_error:
+            return jsonify({"error": target_error}), 409
+        prices, quote_error = _live_quote_prices(api_key, target)
+        if quote_error:
+            return jsonify({"error": quote_error}), 502
+        now = datetime.now(timezone.utc).astimezone().isoformat()
+        rate = LIVE_COST_BPS_PER_SIDE / 10000.0
+        cash = capital
+        positions = []
+        trades = []
+        slot_budget = capital / MAX_POSITIONS
+        for symbol in target[:MAX_POSITIONS]:
+            price = prices[symbol]
+            quantity = math.floor(min(slot_budget, cash) / (price * (1 + rate)))
+            if quantity < 1:
+                continue
+            cost = quantity * price
+            charges = cost * rate
+            cash -= cost + charges
+            positions.append({
+                "symbol": symbol, "industry": "NIFTY 500 strategy",
+                "quantity": quantity, "entry_time": now,
+                "entry_price": price, "last_price": price, "signal": "BUY",
+            })
+            trades.append({
+                "symbol": symbol, "side": "BUY", "quantity": quantity,
+                "entry_time": now, "entry_price": price,
+                "estimated_entry_charges": charges,
+            })
+        if not positions:
+            return jsonify({"error": "No shares could be allocated at the current prices. Increase capital and retry."}), 409
+        state = {
+            "strategy_id": LIVE_STRATEGY_ID, "strategy_name": "NIFTY 500 Swing Signal Engine",
+            "capital": capital, "cash_balance": cash, "positions": positions,
+            "trades": trades, "realised_pnl": 0.0, "target_symbols": target,
+            "last_signal_signature": signature, "created_at": now,
+            "last_refresh": now, "cost_bps_per_side": LIVE_COST_BPS_PER_SIDE,
+        }
+        _write_live_portfolio(user_id, state)
+    return jsonify({"status": "success", "portfolio": state,
+                    "summary": _live_summary(state), "paper_only": True})
+
+
+@nifty500_paper_bp.route("/api/live/refresh", methods=["POST"])
+@check_session_validity
+def refresh_live_paper_portfolio():
+    user_id = session.get("user")
+    api_key = get_api_key_for_tradingview(user_id) if user_id else None
+    if not user_id or not api_key:
+        return jsonify({"error": "An OpenAlgo API key is required for live market quotes."}), 400
+    with LIVE_PORTFOLIO_LOCK:
+        state = _read_live_portfolio(user_id)
+        if not state:
+            return jsonify({"error": "Start the paper portfolio first."}), 404
+        state, target_error = _apply_live_target(user_id, state, api_key)
+        symbols = [str(p["symbol"]).upper() for p in state.get("positions", [])]
+        prices, quote_error = _live_quote_prices(api_key, symbols)
+        if not quote_error:
+            for pos in state.get("positions", []):
+                if pos["symbol"] in prices:
+                    pos["last_price"] = prices[pos["symbol"]]
+        state["last_refresh"] = datetime.now(timezone.utc).astimezone().isoformat()
+        _write_live_portfolio(user_id, state)
+    error = target_error or quote_error
+    return jsonify({"status": "success", "portfolio": state,
+                    "summary": _live_summary(state), "warning": error,
+                    "paper_only": True})
+
+
+@nifty500_paper_bp.route("/api/live/capital", methods=["PUT"])
+@check_session_validity
+def update_live_paper_capital():
+    user_id = session.get("user")
+    body = request.get_json(silent=True) or {}
+    try:
+        capital = float(body.get("capital"))
+        if not math.isfinite(capital) or not 1000 <= capital <= 100000000:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({"error": "Capital must be between ₹1,000 and ₹10,00,00,000."}), 400
+    with LIVE_PORTFOLIO_LOCK:
+        state = _read_live_portfolio(user_id) if user_id else None
+        if not state:
+            return jsonify({"error": "Paper portfolio has not been activated."}), 404
+        delta = capital - float(state["capital"])
+        if float(state["cash_balance"]) + delta < -0.000001:
+            return jsonify({"error": "Capital cannot be reduced below the amount currently invested."}), 400
+        state["cash_balance"] = float(state["cash_balance"]) + delta
+        state["capital"] = capital
+        state["last_capital_update"] = datetime.now(timezone.utc).astimezone().isoformat()
+        _write_live_portfolio(user_id, state)
+    return jsonify({"status": "success", "portfolio": state,
+                    "summary": _live_summary(state), "paper_only": True})
