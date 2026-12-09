@@ -21,7 +21,7 @@ from flask import Blueprint, Response, jsonify, request, session
 
 from database.auth_db import get_api_key_for_tradingview
 from services.history_service import get_history
-from services.nifty500_paper_engine import run_backtest
+from services.nifty500_paper_engine import MAX_POSITIONS, run_backtest
 from utils.session import check_session_validity
 
 nifty500_paper_bp = Blueprint("nifty500_paper_bp", __name__, url_prefix="/nifty500-paper")
@@ -381,8 +381,10 @@ def _live_summary(state: dict[str, Any]) -> dict[str, Any]:
     positions = state.get("positions", [])
     invested = sum(float(p["entry_price"]) * int(p["quantity"]) for p in positions)
     market_value = sum(float(p.get("last_price", p["entry_price"])) * int(p["quantity"]) for p in positions)
+    rate = float(state.get("cost_bps_per_side", LIVE_COST_BPS_PER_SIDE)) / 10000.0
     unrealised = sum(
         (float(p.get("last_price", p["entry_price"])) - float(p["entry_price"])) * int(p["quantity"])
+        - (float(p["entry_price"]) + float(p.get("last_price", p["entry_price"]))) * int(p["quantity"]) * rate
         for p in positions
     )
     realised = float(state.get("realised_pnl", 0.0))
