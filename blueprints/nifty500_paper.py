@@ -101,6 +101,7 @@ def _get_universe() -> dict[str, str]:
 
 
 def _fetch_history(host: str, api_key: str, symbol: str, start: str, end: str) -> tuple[str, pd.DataFrame | None]:
+    """Fetch and normalize broker history; tolerate documented provider field aliases."""
     response = requests.post(
         host.rstrip("/") + "/api/v1/history",
         json={"apikey": api_key, "symbol": symbol, "exchange": "NSE",
@@ -109,14 +110,54 @@ def _fetch_history(host: str, api_key: str, symbol: str, start: str, end: str) -
     )
     response.raise_for_status()
     payload = response.json()
-    if payload.get("status") != "success":
-        raise RuntimeError(str(payload.get("message") or payload.get("error") or "History API error"))
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        detail = (payload.get("message") or payload.get("error")) if isinstance(payload, dict) else str(payload)
+        raise RuntimeError(f"{symbol}: history API did not return success: {detail or 'unknown response'}")
+
     rows = payload.get("data") or []
-    frame = pd.DataFrame(rows)
-    required = {"timestamp", "open", "close"}
-    if frame.empty or not required.issubset(frame.columns):
+    if isinstance(rows, dict):
+        rows = rows.get("candles", rows.get("data", rows))
+    if isinstance(rows, dict):
+        frame = pd.DataFrame(rows)
+    elif isinstance(rows, list) and rows and isinstance(rows[0], (list, tuple)):
+        # Upstox-style candle arrays: timestamp, open, high, low, close, volume, oi.
+        frame = pd.DataFrame(rows)
+        if frame.shape[1] >= 5:
+            frame = frame.rename(columns={0: "timestamp", 1: "open", 4: "close"})
+    else:
+        frame = pd.DataFrame(rows)
+
+    if frame.empty:
         return symbol, None
-    return symbol, frame[["timestamp", "open", "close"]]
+
+    frame.columns = [str(column).strip().lower() for column in frame.columns]
+    aliases = {
+        "timestamp": ("timestamp", "datetime", "date", "time", "ts", "time_stamp"),
+        "open": ("open", "o"),
+        "close": ("close", "c", "ltp"),
+    }
+    rename = {}
+    for target, candidates in aliases.items():
+        if target not in frame.columns:
+            match = next((candidate for candidate in candidates if candidate in frame.columns), None)
+            if match:
+                rename[match] = target
+    if rename:
+        frame = frame.rename(columns=rename)
+
+    required = {"timestamp", "open", "close"}
+    if not required.issubset(frame.columns):
+        raise ValueError(
+            f"{symbol}: unsupported history columns {list(frame.columns)[:12]}; "
+            "expected timestamp/date, open and close"
+        )
+    frame = frame[["timestamp", "open", "close"]].copy()
+    frame["open"] = pd.to_numeric(frame["open"], errors="coerce")
+    frame["close"] = pd.to_numeric(frame["close"], errors="coerce")
+    frame = frame.dropna(subset=["timestamp", "open", "close"])
+    if len(frame) < 61:
+        raise ValueError(f"{symbol}: only {len(frame)} valid daily candles; at least 61 required")
+    return symbol, frame
 
 
 def _run_job(config: BacktestRequest) -> None:  # noqa: C901, PLR0912
@@ -142,17 +183,17 @@ def _run_job(config: BacktestRequest) -> None:  # noqa: C901, PLR0912
                     if frame is not None and len(frame) >= 61:
                         frames[key] = frame
                     else:
-                        errors.append(symbol)
-                except (requests.RequestException, ValueError, RuntimeError, KeyError, TypeError):
-                    errors.append(symbol)
+                        errors.append(f"{symbol}: no usable rows")
+                except (requests.RequestException, ValueError, RuntimeError, KeyError, TypeError) as exc:
+                    errors.append(f"{symbol}: {str(exc)[:180]}")
                 if i % 25 == 0 or i == len(futures):
                     _write_job(user_id, job_id, {"id": job_id, "status": "running",
                                                  "progress": min(85, 2 + int(83 * i / len(futures))),
-                                                 "message": f"Downloaded {i}/{len(futures)} histories; usable {len(frames)}.",
+                                                 "message": f"Downloaded {i}/{len(futures)} histories; usable {len(frames)}. " + (f"Example rejection: {errors[0]}" if errors and not frames else ""),
                                                  "universe_size": len(symbols), "histories_loaded": len(frames)})
         required = max(100, math.ceil(0.90 * len(symbols)))
         if len(frames) < required:
-            raise RuntimeError(f"Insufficient history coverage: {len(frames)}/{len(symbols)}; at least {required} required.")
+            raise RuntimeError(f"Insufficient history coverage: {len(frames)}/{len(symbols)}; at least {required} required. Sample issues: {' | '.join(errors[:5])}")
         result = run_backtest(frames, industries, start, end, capital, cost_bps)
         result["data_quality"] = {"universe_size": len(symbols), "histories_loaded": len(frames),
                                   "symbols_missing_history": errors,
