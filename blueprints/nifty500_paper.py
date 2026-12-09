@@ -499,19 +499,17 @@ def sync_scheduled_live_paper_portfolios() -> dict[str, int]:
     """Background sync for already-activated paper portfolios; never submits broker orders."""
     from blueprints.python_strategy import snapshot_strategy_configs
 
-    owners: set[str] = set()
     synced = 0
     skipped = 0
     for strategy_id, config in snapshot_strategy_configs():
         user_id = str(config.get("user_id") or "")
-        if not user_id or user_id in owners:
+        if not user_id: 
             continue
         name = str(config.get("name", "")).lower().replace(" ", "")
         filename = str(config.get("file_name", "")).lower().replace("-", "").replace("_", "")
         if not (("nifty500" in name and ("swing" in name or "openalgo" in name))
                 or ("nifty500" in filename and "swing" in filename)):
             continue
-        owners.add(user_id)
         if _resolve_live_strategy_id(user_id) != strategy_id:
             continue
         api_key = get_api_key_for_tradingview(user_id)
