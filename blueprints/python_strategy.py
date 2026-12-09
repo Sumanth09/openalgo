@@ -13,6 +13,7 @@ import os
 import platform
 import queue
 import signal
+import shutil
 import subprocess
 import sys
 import threading
@@ -240,10 +241,16 @@ def broadcast_status_update(strategy_id: str, status: str, message: str = None):
         SSE_SUBSCRIBERS.extend(active_subscribers)
 
 
-# File paths - use Path for cross-platform compatibility
-STRATEGIES_DIR = Path("strategies") / "scripts"
-LOGS_DIR = Path("log") / "strategies"  # Using existing log folder
-CONFIG_FILE = Path("strategies") / "strategy_configs.json"
+# Persist uploaded strategies, their registry and logs on Railway's mounted volume.
+# The legacy paths are still checked during migration so existing deployments
+# can carry their files forward without overwriting anything already persisted.
+LEGACY_STRATEGIES_DIR = Path("strategies") / "scripts"
+LEGACY_CONFIG_FILE = Path("strategies") / "strategy_configs.json"
+PERSISTENT_STRATEGY_ROOT = Path(os.getenv("OPENALGO_STRATEGY_DATA_DIR", "/app/db/openalgo_strategies"))
+STRATEGIES_DIR = PERSISTENT_STRATEGY_ROOT / "scripts"
+LOGS_DIR = Path(os.getenv("OPENALGO_STRATEGY_LOG_DIR", "/app/db/log/strategies"))
+CONFIG_FILE = PERSISTENT_STRATEGY_ROOT / "strategy_configs.json"
+BUNDLED_NIFTY500_STRATEGY = LEGACY_STRATEGIES_DIR / "nifty500_swing_openalgo_fixed_seed.py"
 
 # Detect operating system
 OS_TYPE = platform.system().lower()  # 'windows', 'linux', 'darwin'
@@ -387,7 +394,12 @@ def load_configs():
             mutated = False
             # Backfilled before it is published, then published with one
             # rebind, so no reader ever sees a half backfilled map.
-            for cfg in loaded.values():
+            for strategy_id, cfg in loaded.items():
+                # Rebase stale container paths onto the persistent strategy directory.
+                stored_name = cfg.get("file_name") or f"{strategy_id}.py"
+                persistent_file = STRATEGIES_DIR / Path(stored_name).name
+                if persistent_file.exists():
+                    cfg["file_path"] = str(persistent_file)
                 if "exchange" not in cfg or not cfg.get("exchange"):
                     cfg["exchange"] = "NSE"
                     mutated = True
@@ -508,29 +520,27 @@ def verify_strategy_ownership(strategy_id, user_id, return_config=False):
 
 
 def ensure_directories():
-    """Ensure all required directories exist"""
-    global STRATEGIES_DIR, LOGS_DIR
+    """Create persistent strategy directories and migrate legacy runtime files."""
     try:
         STRATEGIES_DIR.mkdir(parents=True, exist_ok=True)
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
-        logger.debug(f"Directories initialized on {OS_TYPE}")
-    except PermissionError as e:
-        # If we can't create directories, check if they exist
-        if STRATEGIES_DIR.exists() and LOGS_DIR.exists():
-            logger.warning(f"Directories exist but no write permission: {e}")
-        else:
-            # Try alternative paths in /tmp if main paths fail
-            import tempfile
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
-            temp_base = Path(tempfile.gettempdir()) / "openalgo"
-            STRATEGIES_DIR = temp_base / "strategies" / "scripts"
-            LOGS_DIR = temp_base / "log" / "strategies"
-            STRATEGIES_DIR.mkdir(parents=True, exist_ok=True)
-            LOGS_DIR.mkdir(parents=True, exist_ok=True)
-            logger.warning(f"Using temporary directories due to permission issues: {temp_base}")
+        # Copy legacy uploaded scripts only when the persistent copy is absent.
+        if LEGACY_STRATEGIES_DIR.exists():
+            for old_file in LEGACY_STRATEGIES_DIR.glob("*.py"):
+                destination = STRATEGIES_DIR / old_file.name
+                if not destination.exists():
+                    shutil.copy2(old_file, destination)
+
+        # Preserve the existing registry if one is available in the old location.
+        if LEGACY_CONFIG_FILE.exists() and not CONFIG_FILE.exists():
+            shutil.copy2(LEGACY_CONFIG_FILE, CONFIG_FILE)
+
+        logger.info("Strategy storage initialized on persistent volume: %s", PERSISTENT_STRATEGY_ROOT)
     except Exception as e:
-        logger.exception(f"Failed to create directories: {e}")
-        # Continue anyway, individual operations will handle missing directories
+        logger.exception("Failed to initialize persistent strategy storage: %s", e)
+        raise
 
 
 def get_active_broker():
@@ -3046,11 +3056,74 @@ def api_get_exchanges():
     return jsonify({"exchanges": exchanges, "default": default})
 
 
+def _restore_bundled_nifty500_strategy_for_user(user_id):
+    """Restore the bundled, paper-safe NIFTY500 strategy when a user's registry is empty."""
+    if not user_id:
+        return
+    with PROCESS_LOCK:
+        already_present = any(
+            cfg.get("user_id") == user_id
+            and "nifty500" in str(cfg.get("name", "")).lower()
+            and "swing" in str(cfg.get("name", "")).lower()
+            for cfg in STRATEGY_CONFIGS.values()
+        )
+    if already_present:
+        return
+
+    bundled = BUNDLED_NIFTY500_STRATEGY
+    if not bundled.exists():
+        return
+    ist_now = get_ist_time()
+    strategy_id = f"nifty500_swing_openalgo_restored_{ist_now.strftime('%Y%m%d%H%M%S')}"
+    destination = STRATEGIES_DIR / f"{strategy_id}.py"
+    shutil.copy2(bundled, destination)
+    if not IS_WINDOWS:
+        try:
+            os.chmod(destination, 0o755)
+        except Exception:
+            pass
+
+    config = {
+        "name": "Nifty500 swing openalgo fixed",
+        "file_path": str(destination),
+        "file_name": destination.name,
+        "exchange": "NSE",
+        "is_running": False,
+        "is_scheduled": True,
+        "created_at": ist_now.isoformat(),
+        "user_id": user_id,
+        "schedule_start": "09:00",
+        "schedule_stop": "20:00",
+        "schedule_days": ["mon", "tue", "wed", "thu", "fri"],
+    }
+    with PROCESS_LOCK:
+        if not any(
+            cfg.get("user_id") == user_id
+            and "nifty500" in str(cfg.get("name", "")).lower()
+            and "swing" in str(cfg.get("name", "")).lower()
+            for cfg in STRATEGY_CONFIGS.values()
+        ):
+            STRATEGY_CONFIGS[strategy_id] = config
+            created = True
+        else:
+            created = False
+    if created:
+        save_configs()
+        schedule_strategy(
+            strategy_id,
+            start_time=config["schedule_start"],
+            stop_time=config["schedule_stop"],
+            days=config["schedule_days"],
+        )
+        logger.info("Restored bundled NIFTY500 swing strategy for the authenticated user.")
+
+
 @python_strategy_bp.route("/api/strategies")
 @check_session_validity
 def api_get_strategies():
     """API: Get all strategies as JSON"""
     cleanup_dead_processes()
+    _restore_bundled_nifty500_strategy_for_user(session.get("user"))
     strategies = []
 
     # Copies taken in one hold, so the answer is one moment and a strategy
