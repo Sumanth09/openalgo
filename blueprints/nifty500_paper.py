@@ -298,12 +298,12 @@ def _extract_target_symbols(log_text: str) -> list[str]:
     for raw in log_text.splitlines():
         line = raw.strip()
         # OpenAlgo writes an IST timestamp before each script log message.
-        line = re.sub(r"^\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+IST\\s+", "", line)
-        match = re.search(r"\\b(?:WOULD CONSIDER BUY:|TARGET=)\\s*(.*)$", line)
+        line = re.sub(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+IST\s+", "", line)
+        match = re.search(r"\b(?:WOULD CONSIDER BUY:|TARGET=)\s*(.*)$", line)
         if not match:
             continue
         value = match.group(1).strip()
-        list_match = re.search(r"\\[([^\\]]*)\\]", value)
+        list_match = re.search(r"\[([^\]]*)\]", value)
         if not list_match:
             continue
         body = list_match.group(1).strip()
