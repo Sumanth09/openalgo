@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import date
 from math import floor, isfinite, sqrt
 from typing import Mapping
 
@@ -144,6 +143,8 @@ def run_backtest(price_frames, industries, start_date, end_date,
                                     charges, gross - charges))
                 del positions[symbol]
             for symbol in pending:
+                if len(positions) >= MAX_POSITIONS:
+                    break
                 if symbol in positions or symbol not in frames or day not in frames[symbol].index:
                     continue
                 open_px = float(frames[symbol].loc[day, "open"])
