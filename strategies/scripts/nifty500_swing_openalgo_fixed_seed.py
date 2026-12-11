@@ -4,7 +4,7 @@ NSE cash equities; MOM60/volatility ranking, EMA50, positive MOM20;
 top five, max two per industry, rebalance every 40 completed sessions.
 Order submission is deliberately absent and cannot be enabled by an env var.
 """
-import json, math, os, traceback, csv
+import json, math, os, traceback, csv, time
 from io import StringIO
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -31,6 +31,7 @@ NIFTY500_URLS = [
 ]
 STATE_DIR = Path(os.getenv("NIFTY500_STATE_DIR", "/app/db"))
 STATE_FILE = STATE_DIR / "nifty500_swing_state.json"
+HISTORY_CACHE_DIR = STATE_DIR / "nifty500_swing_history_cache"
 SESSION = requests.Session()
 SESSION.headers.update({"Accept": "application/json", "User-Agent": "NIFTY500-Swing-OpenAlgo/1.1"})
 
@@ -144,27 +145,104 @@ def normalise_history(records):
     return df if len(df) >= 65 else None
 
 
-def fetch_one_history(symbol, start_date, end_date):
+def _history_cache_path(symbol):
+    return HISTORY_CACHE_DIR / f"{symbol.upper()}.csv"
+
+
+def _read_cached_history(symbol):
+    path = _history_cache_path(symbol)
+    if not path.exists():
+        return None
     try:
-        result = api_post("history", {"symbol": symbol, "exchange": "NSE", "interval": "D", "start_date": start_date, "end_date": end_date}, timeout=35)
-        frame = normalise_history(result.get("data") or [])
-        return symbol, frame, None if frame is not None else "No usable daily candles"
-    except Exception as exc: return symbol, None, str(exc)[:240]
+        cached = normalise_history(pd.read_csv(path))
+        return cached
+    except Exception as exc:
+        log(f"CACHE WARNING {symbol}: could not read cache: {str(exc)[:160]}")
+        return None
+
+
+def _write_cached_history(symbol, frame):
+    if frame is None or frame.empty:
+        return
+    HISTORY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path = _history_cache_path(symbol)
+    tmp = path.with_suffix(".tmp")
+    frame.to_csv(tmp, index=False)
+    os.replace(tmp, path)
+
+
+def fetch_one_history(symbol, start_date, end_date):
+    cached = _read_cached_history(symbol)
+    request_start = start_date
+    if cached is not None and not cached.empty:
+        # Refresh a short overlap so the cache is corrected if the latest
+        # daily candle was revised or the previous run ended mid-session.
+        last_day = max(cached["session_date"])
+        request_start = max(start_date, last_day - timedelta(days=5))
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            result = api_post("history", {
+                "symbol": symbol, "exchange": "NSE", "interval": "D",
+                "start_date": str(request_start), "end_date": str(end_date)
+            }, timeout=35)
+            fresh = normalise_history(result.get("data") or [])
+            if fresh is None:
+                if cached is not None and len(cached) >= 65:
+                    return symbol, cached, "Using cached history; latest refresh returned no usable candles"
+                return symbol, None, "No usable daily candles (also no valid cache)"
+            if cached is not None and not cached.empty:
+                merged = pd.concat([cached, fresh], ignore_index=True)
+                merged = merged.drop_duplicates("timestamp", keep="last").sort_values("timestamp")
+                fresh = normalise_history(merged.to_dict("records"))
+            _write_cached_history(symbol, fresh)
+            return symbol, fresh, None
+        except Exception as exc:
+            last_error = str(exc)[:240]
+            low = last_error.lower()
+            if any(term in low for term in ("invalid token", "unauthorized", "401", "api key")):
+                break
+            if attempt < 3:
+                # Bounded exponential retry; do not hammer a throttled API.
+                delay = min(4 * (2 ** (attempt - 1)), 16)
+                if any(term in low for term in ("rate limit", "too many requests", "429", "allowance")):
+                    delay = min(15 * attempt, 30)
+                time.sleep(delay)
+    if cached is not None and len(cached) >= 65:
+        return symbol, cached, f"Refresh failed; using cached history: {last_error}"
+    return symbol, None, last_error or "Unknown history error"
 
 
 def fetch_histories(universe):
     now = datetime.now(TZ); end_date = now.date(); start_date = end_date - timedelta(days=220)
     symbols = universe.symbol.tolist(); frames, errors = {}, {}
-    log(f"Fetching daily history for {len(symbols)} NSE stocks via OpenAlgo.")
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = [pool.submit(fetch_one_history, s, str(start_date), str(end_date)) for s in symbols]
-        for i, future in enumerate(as_completed(futures), 1):
-            sym, frame, error = future.result()
-            if frame is not None: frames[sym] = frame
-            elif error: errors[sym] = error
-            if i % 50 == 0 or i == len(futures): log(f"History {i}/{len(futures)}; usable={len(frames)}; errors={len(errors)}")
+    HISTORY_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    log(f"Fetching daily history for {len(symbols)} NSE stocks via OpenAlgo (cached + paced sequential requests).")
+    for i, sym in enumerate(symbols, 1):
+        symbol, frame, error = fetch_one_history(sym, str(start_date), str(end_date))
+        if frame is not None:
+            frames[symbol] = frame
+        if error:
+            errors[symbol] = error
+        if i % 25 == 0 or i == len(symbols):
+            log(f"History {i}/{len(symbols)}; usable={len(frames)}; errors={len(errors)}")
+            if errors:
+                examples = list(errors.items())[-3:]
+                log("RECENT HISTORY ISSUES:", " | ".join(f"{s}: {e[:120]}" for s, e in examples))
+        # Keep below burst limits; the cache makes later retries inexpensive.
+        if i < len(symbols):
+            time.sleep(0.20)
+        if error and any(term in error.lower() for term in ("invalid token", "unauthorized", "401", "api key")):
+            log(f"STOPPING HISTORY DOWNLOAD: authentication failure on {symbol}; fix OpenAlgo/Upstox authorization before retrying.")
+            break
     required = max(100, math.ceil(MIN_COVERAGE * len(universe)))
-    if len(frames) < required: raise RuntimeError(f"History coverage too low ({len(frames)}/{len(universe)}; need {required}).")
+    if len(frames) < required:
+        details = "; ".join(f"{s}: {e}" for s, e in list(errors.items())[:12])
+        raise RuntimeError(
+            f"History coverage too low ({len(frames)}/{len(universe)}; need {required}). "
+            f"Failed symbols={len(errors)}. Examples: {details or 'none'}"
+        )
+    log(f"HISTORY CACHE: {len(frames)} usable symbols; cache_dir={HISTORY_CACHE_DIR}")
     return frames, errors
 
 
