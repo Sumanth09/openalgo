@@ -173,7 +173,7 @@ def _write_cached_history(symbol, frame):
 
 def fetch_one_history(symbol, start_date, end_date):
     cached = _read_cached_history(symbol)
-    request_start = start_date
+    request_start = datetime.strptime(str(start_date), "%Y-%m-%d").date()
     if cached is not None and not cached.empty:
         # Refresh a short overlap so the cache is corrected if the latest
         # daily candle was revised or the previous run ended mid-session.
