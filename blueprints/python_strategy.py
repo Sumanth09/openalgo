@@ -3068,6 +3068,39 @@ def _restore_bundled_nifty500_strategy_for_user(user_id):
             for cfg in STRATEGY_CONFIGS.values()
         )
     if already_present:
+        # Existing auto-restored NIFTY500 strategies live on the persistent volume.
+        # Refresh only those generated copies from the bundled paper-safe source;
+        # never overwrite a user-uploaded/custom script.
+        bundled = BUNDLED_NIFTY500_STRATEGY
+        if bundled.exists():
+            with PROCESS_LOCK:
+                existing = [
+                    dict(cfg) for cfg in STRATEGY_CONFIGS.values()
+                    if cfg.get("user_id") == user_id
+                    and str(cfg.get("name", "")).strip().lower() == "nifty500 swing openalgo fixed"
+                ]
+            for cfg in existing:
+                current_path = Path(cfg.get("file_path") or "")
+                if (
+                    current_path.name.startswith("nifty500_swing_openalgo_restored_")
+                    and current_path.exists()
+                ):
+                    try:
+                        source_text = bundled.read_text(encoding="utf-8")
+                        current_text = current_path.read_text(encoding="utf-8")
+                        if source_text != current_text:
+                            shutil.copy2(bundled, current_path)
+                            if not IS_WINDOWS:
+                                os.chmod(current_path, 0o755)
+                            logger.info(
+                                "Updated managed NIFTY500 strategy script from bundled source: %s",
+                                current_path.name,
+                            )
+                    except Exception:
+                        logger.exception(
+                            "Could not refresh managed NIFTY500 strategy script: %s",
+                            current_path,
+                        )
         return
 
     bundled = BUNDLED_NIFTY500_STRATEGY
