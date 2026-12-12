@@ -134,8 +134,14 @@ def run_backtest(
     if not frames:
         raise ValueError("No usable 5-minute candle history was returned.")
     timeline = sorted({ts for frame in frames.values() for ts in frame.index if start <= ts <= end})
-    if len(timeline) < 100:
-        raise ValueError("The selected period has fewer than 100 usable 5-minute candles. Choose a longer period or check broker history availability.")
+    # One full NSE cash session normally has about 75 five-minute bars.
+    # Requiring 100 timestamps incorrectly rejects valid single-session tests.
+    if len(timeline) < 50:
+        raise ValueError(
+            f"The selected period contains only {len(timeline)} usable 5-minute timestamps; "
+            "at least 50 are required for a meaningful test. Select at least one full NSE "
+            "trading session and verify that Upstox has 5-minute history for these symbols."
+        )
 
     commission = cost_bps / 10000.0
     slippage = SLIPPAGE_BPS_PER_SIDE / 10000.0
