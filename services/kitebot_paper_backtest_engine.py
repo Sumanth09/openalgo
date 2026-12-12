@@ -203,6 +203,8 @@ def run_backtest(
                 exit_price, reason = pos["stop"], "STOP_LOSS"
             elif float(bar.high) >= pos["target"]:
                 exit_price, reason = pos["target"], "TARGET"
+            elif ts.time() >= pd.Timestamp("15:15").time():
+                exit_price, reason = float(bar.close), "SQUARE_OFF"
             elif pos["bars"] >= MAX_HOLDING_BARS:
                 exit_price, reason = float(bar.close), "TIME_EXIT"
             if exit_price is not None:
