@@ -24,6 +24,7 @@ SYMBOLS = [
     "TECHM", "TITAN", "TMCV", "TRENT", "ULTRACEMCO",
 ]
 MAX_POSITIONS = 4
+MAX_DAILY_BUYS = 4
 RISK_PER_TRADE_PCT = 0.5
 MAX_DAILY_LOSS_PCT = 3.0
 MAX_DRAWDOWN_PCT = 6.0
@@ -164,6 +165,7 @@ def run_backtest(
     equity_peak = capital
     day_start_equity = capital
     current_day = None
+    daily_buys = 0
     last_prices = {}
     bar_index = {s: {ts: i for i, ts in enumerate(f.index)} for s, f in frames.items()}
 
@@ -171,6 +173,7 @@ def run_backtest(
     for timeline_index, ts in enumerate(timeline, 1):
         if current_day != ts.date():
             current_day = ts.date()
+            daily_buys = 0
             day_start_equity = cash + sum(p["qty"]*last_prices.get(s, p["entry"]) for s,p in positions.items())
 
         # Pending signals enter at the next available bar open.
@@ -185,6 +188,10 @@ def run_backtest(
             dd_pct = (equity_peak-equity_now)/equity_peak*100 if equity_peak else 0
             day_loss_pct = (day_start_equity-equity_now)/day_start_equity*100 if day_start_equity else 0
             if dd_pct >= MAX_DRAWDOWN_PCT or day_loss_pct >= MAX_DAILY_LOSS_PCT:
+                continue
+            # Hard daily entry cap: no more than four successful buys per NSE session,
+            # even if earlier positions are sold during the same day.
+            if daily_buys >= MAX_DAILY_BUYS:
                 continue
             if len(positions) >= MAX_POSITIONS or invested >= equity_now*MAX_CAPITAL_DEPLOYED_PCT/100:
                 continue
@@ -206,6 +213,7 @@ def run_backtest(
                 "target": sig["target"], "bars": 0, "setup": sig["setup"],
                 "score": sig["score"],
             }
+            daily_buys += 1
 
         # Mark prices and evaluate exits. Stop is checked before target.
         for symbol in list(positions):
@@ -303,6 +311,7 @@ def run_backtest(
             "signal": "ORB, VWAP reclaim, gap-and-go, mean reversion, ATR trend, volume breakout and EMA trend",
             "interval": "5-minute", "execution": "Signal on completed bar; simulated entry at next available bar open",
             "risk_per_trade_pct": RISK_PER_TRADE_PCT, "max_positions": MAX_POSITIONS,
+            "max_daily_buys": MAX_DAILY_BUYS,
             "max_daily_loss_pct": MAX_DAILY_LOSS_PCT, "max_drawdown_pct": MAX_DRAWDOWN_PCT,
             "slippage_bps_per_side": SLIPPAGE_BPS_PER_SIDE, "paper_only": True,
             "symbols": list(frames),
