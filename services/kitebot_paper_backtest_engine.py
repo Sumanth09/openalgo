@@ -122,7 +122,8 @@ def run_backtest(
         raise ValueError("Starting capital must be at least ₹1,000.")
     if not isfinite(cost_bps) or not 0 <= cost_bps <= 500:
         raise ValueError("Estimated cost must be between 0 and 500 bps per side.")
-    start, end = pd.Timestamp(start_date), pd.Timestamp(end_date) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+    start = pd.Timestamp(start_date).tz_localize("Asia/Kolkata")
+    end = (pd.Timestamp(end_date) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)).tz_localize("Asia/Kolkata")
     frames = {}
     for symbol, frame in price_frames.items():
         if frame is None or frame.empty:
