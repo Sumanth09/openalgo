@@ -105,7 +105,7 @@ export default function Nifty500PaperBacktest() {
               const next = value as 'nifty500_swing' | 'kite_algo_bot'
               setStrategy(next); setJob(null); setJobId('')
               if (next === 'kite_algo_bot') {
-                const d = new Date(); d.setDate(d.getDate() - 30)
+                const d = new Date(); d.setDate(d.getDate() - 20)
                 setStartDate(d.toISOString().slice(0, 10))
               } else {
                 setStartDate(oneYearAgo())
@@ -124,7 +124,7 @@ export default function Nifty500PaperBacktest() {
           <div className="space-y-2"><Label htmlFor="cost">Estimated cost (bps / side)</Label><Input id="cost" type="number" min="0" max="500" step="1" value={cost} onChange={e => setCost(e.target.value)} required /></div>
           <div className="flex items-end"><Button type="submit" className="w-full" disabled={busy || !startDate || !endDate}><Play className="mr-2 h-4 w-4" />{busy ? 'Running…' : 'Run backtest'}</Button></div>
         </form>
-        <p className="mt-3 text-xs text-muted-foreground">{strategy === 'nifty500_swing' ? 'Cost is an editable estimate, not a broker tariff. Uses the current NIFTY 500 constituent list; historical constituent changes are not modelled.' : 'Kite Algo Bot tests RELIANCE, HDFCBANK, ICICIBANK, INFY, TCS, SBIN, AXISBANK, KOTAKBANK, LT and BHARTIARTL. The default range is 30 days because 5-minute history may be limited by broker retention. Cost is an editable estimate, not a broker tariff.'}</p>
+        <p className="mt-3 text-xs text-muted-foreground">{strategy === 'nifty500_swing' ? 'Cost is an editable estimate, not a broker tariff. Uses the current NIFTY 500 constituent list; historical constituent changes are not modelled.' : 'Kite Algo Bot tests RELIANCE, HDFCBANK, ICICIBANK, INFY, TCS, SBIN, AXISBANK, KOTAKBANK, LT and BHARTIARTL. The default range is 20 days because 5-minute history may be limited by broker retention. Cost is an editable estimate, not a broker tariff.'}</p>
       </CardContent>
     </Card>
 
