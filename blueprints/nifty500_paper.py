@@ -48,6 +48,7 @@ class BacktestRequest:
     end: str
     capital: float
     cost_bps: float
+    strategy: str = "nifty500_swing"
 
 
 def _job_path(user_id: str, job_id: str) -> Path:
@@ -191,10 +192,134 @@ def _fetch_history(api_key: str, symbol: str, start: str, end: str) -> tuple[str
     return symbol, frame
 
 
+
+KITEBOT_SYMBOLS = (
+    "RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS",
+    "SBIN", "AXISBANK", "KOTAKBANK", "LT", "BHARTIARTL",
+)
+
+
+def _kitebot_cache_path(symbol: str, start: str, end: str) -> Path:
+    key = hashlib.sha256(f"5m|{symbol}|{start}|{end}".encode()).hexdigest()
+    return Path(os.getenv("NIFTY500_PAPER_DIR", "/app/db/nifty500_paper")) / "kitebot_5m_cache" / f"{key}.csv"
+
+
+def _fetch_kitebot_history(api_key: str, symbol: str, start: str, end: str) -> pd.DataFrame | None:
+    """Fetch 5-minute OHLCV candles from the connected broker through OpenAlgo."""
+    success, payload, status_code = get_history(
+        symbol=symbol, exchange="NSE", interval="5m",
+        start_date=start, end_date=end, api_key=api_key,
+        source="api", background=True,
+    )
+    if not success or not isinstance(payload, dict) or payload.get("status") != "success":
+        detail = payload.get("message") or payload.get("error") if isinstance(payload, dict) else str(payload)
+        raise RuntimeError(f"{symbol}: 5-minute history HTTP {status_code}: {str(detail or 'unknown response')[:220]}")
+    rows = payload.get("data") or []
+    if isinstance(rows, dict):
+        rows = rows.get("candles", rows.get("data", rows))
+    if isinstance(rows, list) and rows and isinstance(rows[0], (list, tuple)):
+        frame = pd.DataFrame(rows)
+        if frame.shape[1] >= 6:
+            frame = frame.rename(columns={0: "timestamp", 1: "open", 2: "high", 3: "low", 4: "close", 5: "volume"})
+    elif isinstance(rows, dict):
+        frame = pd.DataFrame(rows)
+    else:
+        frame = pd.DataFrame(rows)
+    if frame.empty:
+        return None
+    frame.columns = [str(col).strip().lower() for col in frame.columns]
+    aliases = {
+        "timestamp": ("timestamp", "datetime", "date", "time", "ts", "time_stamp"),
+        "open": ("open", "o"), "high": ("high", "h"),
+        "low": ("low", "l"), "close": ("close", "c", "ltp"),
+        "volume": ("volume", "v", "vol"),
+    }
+    rename = {}
+    for target, candidates in aliases.items():
+        if target not in frame.columns:
+            match = next((name for name in candidates if name in frame.columns), None)
+            if match:
+                rename[match] = target
+    if rename:
+        frame = frame.rename(columns=rename)
+    required = {"timestamp", "open", "high", "low", "close", "volume"}
+    if not required.issubset(frame.columns):
+        raise ValueError(f"{symbol}: 5-minute history missing OHLCV columns; received {list(frame.columns)[:12]}")
+    frame = frame[list(required)].copy()
+    frame["timestamp"] = pd.to_datetime(frame["timestamp"], errors="coerce", utc=True)
+    for col in ("open", "high", "low", "close", "volume"):
+        frame[col] = pd.to_numeric(frame[col], errors="coerce")
+    frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close", "volume"])
+    if frame.empty:
+        return None
+    frame["timestamp"] = frame["timestamp"].dt.tz_convert("Asia/Kolkata")
+    frame = frame.set_index("timestamp").sort_index()
+    return frame[~frame.index.duplicated(keep="last")]
+
+
+def _run_kitebot_backtest(config: BacktestRequest) -> dict[str, Any]:
+    from services.kitebot_paper_backtest_engine import SYMBOLS, run_backtest as run_kitebot_backtest
+
+    warmup = (date.fromisoformat(config.start) - timedelta(days=15)).isoformat()
+    frames: dict[str, pd.DataFrame] = {}
+    errors: list[str] = []
+    cache_root = Path(os.getenv("NIFTY500_PAPER_DIR", "/app/db/nifty500_paper")) / "kitebot_5m_cache"
+    cache_root.mkdir(parents=True, exist_ok=True)
+    for index, symbol in enumerate(SYMBOLS, 1):
+        path = _kitebot_cache_path(symbol, warmup, config.end)
+        try:
+            frame = None
+            if path.is_file():
+                cached = pd.read_csv(path)
+                if {"timestamp", "open", "high", "low", "close", "volume"}.issubset(cached.columns):
+                    cached["timestamp"] = pd.to_datetime(cached["timestamp"], errors="coerce", utc=True)
+                    cached = cached.dropna(subset=["timestamp"])
+                    cached["timestamp"] = cached["timestamp"].dt.tz_convert("Asia/Kolkata")
+                    frame = cached.set_index("timestamp")[["open", "high", "low", "close", "volume"]]
+            if frame is None or frame.empty:
+                frame = _fetch_kitebot_history(config.api_key, symbol, warmup, config.end)
+                if frame is not None and not frame.empty:
+                    saved = frame.reset_index()
+                    saved.to_csv(path, index=False)
+            if frame is not None and len(frame) >= 60:
+                frames[symbol] = frame
+            else:
+                errors.append(f"{symbol}: no usable 5-minute candles")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{symbol}: {str(exc)[:180]}")
+        _write_job(config.user_id, config.job_id, {
+            "id": config.job_id, "status": "running",
+            "progress": int(index / len(SYMBOLS) * 80),
+            "message": f"Loaded 5-minute history for {index}/{len(SYMBOLS)} symbols; usable {len(frames)}.",
+            "universe_size": len(SYMBOLS), "histories_loaded": len(frames),
+        })
+    required = 7
+    if len(frames) < required:
+        raise RuntimeError(
+            f"Insufficient 5-minute history coverage: {len(frames)}/{len(SYMBOLS)}; "
+            f"at least {required} required. Sample issues: {' | '.join(errors[:5])}"
+        )
+    result = run_kitebot_backtest(
+        frames, config.start, config.end, config.capital, config.cost_bps
+    )
+    result["data_quality"] = {
+        "universe_size": len(SYMBOLS), "histories_loaded": len(frames),
+        "symbols_missing_history": errors,
+        "coverage_pct": round(len(frames) / len(SYMBOLS) * 100, 2),
+    }
+    return result
+
+
 def _run_job(config: BacktestRequest) -> None:  # noqa: C901, PLR0912
     user_id, job_id, api_key = config.user_id, config.job_id, config.api_key
     start, end, capital, cost_bps = config.start, config.end, config.capital, config.cost_bps
     try:
+        if config.strategy == "kite_algo_bot":
+            result = _run_kitebot_backtest(config)
+            _write_job(user_id, job_id, {"id": job_id, "status": "completed",
+                                         "progress": 100, "message": "Kite Algo Bot 5-minute paper backtest completed.",
+                                         "result": result})
+            return
         _write_job(user_id, job_id, {"id": job_id, "status": "running",
                                      "progress": 0, "message": "Loading current NIFTY 500 constituents."})
         industries = _get_universe()
@@ -263,6 +388,9 @@ def create_backtest() -> Response | tuple[Response, int]:
         end = date.fromisoformat(str(body.get("end_date", "")))
         capital = float(body.get("starting_capital", 100000))
         cost_bps = float(body.get("cost_bps_per_side", 10))
+        strategy = str(body.get("strategy", "nifty500_swing")).strip().lower()
+        if strategy not in {"nifty500_swing", "kite_algo_bot"}:
+            raise ValueError("Choose a supported strategy.")
         if end <= start or (end - start).days > 3650:
             raise ValueError("Choose a valid date range of at most 10 years.")
         if not math.isfinite(capital) or capital < 1000 or capital > 100000000:
@@ -275,7 +403,7 @@ def create_backtest() -> Response | tuple[Response, int]:
     _write_job(user_id, job_id, {"id": job_id, "status": "queued", "progress": 0,
                                  "message": "Backtest queued."})
     config = BacktestRequest(user_id, job_id, api_key, start.isoformat(),
-                             end.isoformat(), capital, cost_bps)
+                             end.isoformat(), capital, cost_bps, strategy)
     worker = threading.Thread(target=_run_job, args=(config,), daemon=True)
     worker.start()
     return jsonify({"job_id": job_id, "status": "queued"}), 202
