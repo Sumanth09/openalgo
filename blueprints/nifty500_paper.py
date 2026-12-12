@@ -246,11 +246,19 @@ def _fetch_kitebot_history(api_key: str, symbol: str, start: str, end: str) -> p
     if not required.issubset(frame.columns):
         raise ValueError(f"{symbol}: 5-minute history missing OHLCV columns; received {list(frame.columns)[:12]}")
     frame = frame[list(required)].copy()
-    parsed_time = pd.to_datetime(frame["timestamp"], errors="coerce")
-    if parsed_time.dt.tz is None:
-        parsed_time = parsed_time.dt.tz_localize("Asia/Kolkata")
-    else:
-        parsed_time = parsed_time.dt.tz_convert("Asia/Kolkata")
+    # OpenAlgo's history service normalizes broker timestamps to Unix seconds
+    # before returning record dictionaries. pandas otherwise interprets numeric
+    # values as nanoseconds since 1970, leaving every candle outside the test range.
+    raw_ts = frame["timestamp"]
+    numeric_ts = pd.to_numeric(raw_ts, errors="coerce")
+    numeric_mask = numeric_ts.notna()
+    parsed_time = pd.to_datetime(raw_ts.where(~numeric_mask), errors="coerce", utc=True)
+    if numeric_mask.any():
+        magnitude = float(numeric_ts[numeric_mask].abs().median())
+        unit = "ms" if magnitude >= 1e12 else "s"
+        parsed_numeric = pd.to_datetime(numeric_ts[numeric_mask], unit=unit, errors="coerce", utc=True)
+        parsed_time.loc[numeric_mask] = parsed_numeric
+    parsed_time = parsed_time.dt.tz_convert("Asia/Kolkata")
     frame["timestamp"] = parsed_time
     for col in ("open", "high", "low", "close", "volume"):
         frame[col] = pd.to_numeric(frame[col], errors="coerce")
