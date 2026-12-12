@@ -85,7 +85,7 @@ def _signal(d: pd.DataFrame, i: int):
     prev_rsi = float(prev.rsi2) if pd.notna(prev.rsi2) else 50
     cur_rsi = float(row.rsi2) if pd.notna(row.rsi2) else 50
     if price > float(row.ema50) and prev_rsi < 10 and cur_rsi > prev_rsi:
-        candidates.append(("MEAN_REVERSION", 66, price-1.5*atr, 1.5)
+        candidates.append(("MEAN_REVERSION", 66, price-1.5*atr, 1.5))
 
     if float(row.ema20) > float(row.ema50) and price > float(row.ema20) and float(prev.close) <= float(prev.ema20):
         candidates.append(("ATR_TREND", 68, price-2*atr, 2.5))
