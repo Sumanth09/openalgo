@@ -81,7 +81,7 @@ def _signal(d: pd.DataFrame, i: int):
             day_open = float(d.open.iloc[day_start])
             gap = (day_open/prior_close-1)*100 if prior_close else 0
             rvol = float(row.rvol) if pd.notna(row.rvol) else 0
-            if 1 <= gap <= 6 and price > float(d.high.iloc[today_idx[:3]].max()) and rvol >= 2:
+            if 1 <= gap <= 6 and price > float(d.high.iloc[day_start:day_start+3].max()) and rvol >= 2:
                 candidates.append(("GAP_AND_GO", 72, day_open-atr, 2.0))
 
     prev_rsi = float(prev.rsi2) if pd.notna(prev.rsi2) else 50
