@@ -200,7 +200,7 @@ KITEBOT_SYMBOLS = (
 
 
 def _kitebot_cache_path(symbol: str, start: str, end: str) -> Path:
-    key = hashlib.sha256(f"5m|{symbol}|{start}|{end}".encode()).hexdigest()
+    key = hashlib.sha256(f"5m-v2|{symbol}|{start}|{end}".encode()).hexdigest()
     return Path(os.getenv("NIFTY500_PAPER_DIR", "/app/db/nifty500_paper")) / "kitebot_5m_cache" / f"{key}.csv"
 
 
@@ -265,7 +265,12 @@ def _fetch_kitebot_history(api_key: str, symbol: str, start: str, end: str) -> p
     if frame.empty:
         return None
     frame = frame.set_index("timestamp").sort_index()
-    return frame[~frame.index.duplicated(keep="last")]
+    frame = frame[~frame.index.duplicated(keep="last")]
+    # Reject stale or misparsed timestamps outside the requested IST window.
+    start_ts = pd.Timestamp(start).tz_localize("Asia/Kolkata")
+    end_ts = (pd.Timestamp(end) + pd.Timedelta(days=1)).tz_localize("Asia/Kolkata")
+    frame = frame[(frame.index >= start_ts) & (frame.index < end_ts)]
+    return frame
 
 
 def _run_kitebot_backtest(config: BacktestRequest) -> dict[str, Any]:
@@ -286,7 +291,12 @@ def _run_kitebot_backtest(config: BacktestRequest) -> dict[str, Any]:
                     cached["timestamp"] = pd.to_datetime(cached["timestamp"], errors="coerce", utc=True)
                     cached = cached.dropna(subset=["timestamp"])
                     cached["timestamp"] = cached["timestamp"].dt.tz_convert("Asia/Kolkata")
-                    frame = cached.set_index("timestamp")[["open", "high", "low", "close", "volume"]]
+                    cached = cached.set_index("timestamp").sort_index()
+                    cached = cached[~cached.index.duplicated(keep="last")]
+                    cache_start = pd.Timestamp(warmup).tz_localize("Asia/Kolkata")
+                    cache_end = (pd.Timestamp(config.end) + pd.Timedelta(days=1)).tz_localize("Asia/Kolkata")
+                    cached = cached[(cached.index >= cache_start) & (cached.index < cache_end)]
+                    frame = cached[["open", "high", "low", "close", "volume"]]
             if frame is None or frame.empty:
                 frame = _fetch_kitebot_history(config.api_key, symbol, warmup, config.end)
                 if frame is not None and not frame.empty:
