@@ -288,6 +288,7 @@ export default function PythonStrategyIndex() {
           <p className="text-muted-foreground">Manage and run your Python trading scripts</p>
         </div>
         <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={() => navigate('/nifty500-paper')}>Backtest</Button>
           <Button variant="outline" size="sm" onClick={() => navigate('/python/dashboard')}>
             <Activity className="h-4 w-4 mr-2" />
             Dashboard
