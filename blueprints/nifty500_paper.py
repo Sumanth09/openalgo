@@ -194,8 +194,16 @@ def _fetch_history(api_key: str, symbol: str, start: str, end: str) -> tuple[str
 
 
 KITEBOT_SYMBOLS = (
-    "RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS",
-    "SBIN", "AXISBANK", "KOTAKBANK", "LT", "BHARTIARTL",
+    "ADANIENT", "ADANIPORTS", "APOLLOHOSP", "ASIANPAINT", "AXISBANK",
+    "BAJAJ-AUTO", "BAJAJFINSV", "BAJFINANCE", "BEL", "BHARTIARTL",
+    "BSE", "CIPLA", "COALINDIA", "DRREDDY", "EICHERMOT",
+    "ETERNAL", "GRASIM", "HCLTECH", "HDFCBANK", "HDFCLIFE",
+    "HINDALCO", "HINDUNILVR", "ICICIBANK", "INDIGO", "INFY",
+    "ITC", "JIOFIN", "JSWSTEEL", "KOTAKBANK", "LT",
+    "M&M", "MARUTI", "MAXHEALTH", "NESTLEIND", "NTPC",
+    "ONGC", "POWERGRID", "RELIANCE", "SBILIFE", "SBIN",
+    "SHRIRAMFIN", "SUNPHARMA", "TATACONSUM", "TATASTEEL", "TCS",
+    "TECHM", "TITAN", "TMCV", "TRENT", "ULTRACEMCO",
 )
 
 
@@ -314,11 +322,11 @@ def _run_kitebot_backtest(config: BacktestRequest) -> dict[str, Any]:
             "message": f"Loaded 5-minute history for {index}/{len(SYMBOLS)} symbols; usable {len(frames)}.",
             "universe_size": len(SYMBOLS), "histories_loaded": len(frames),
         })
-    required = 7
+    required = 45  # Require at least 90% of the NIFTY 50 histories.
     if len(frames) < required:
         raise RuntimeError(
             f"Insufficient 5-minute history coverage: {len(frames)}/{len(SYMBOLS)}; "
-            f"at least {required} required. Sample issues: {' | '.join(errors[:5])}"
+            f"at least {required} of the NIFTY 50 required. Sample issues: {' | '.join(errors[:5])}"
         )
     def report_simulation_progress(processed: int, total: int) -> None:
         # Reserve 80% for history loading and use 80–99% for actual simulation.
