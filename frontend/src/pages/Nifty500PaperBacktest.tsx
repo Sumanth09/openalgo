@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
 const money = (value: unknown) => typeof value === 'number'
   ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value)
@@ -21,6 +22,7 @@ const oneYearAgo = () => {
 const today = () => new Date().toISOString().slice(0, 10)
 
 export default function Nifty500PaperBacktest() {
+  const [strategy, setStrategy] = useState<'nifty500_swing' | 'kite_algo_bot'>('nifty500_swing')
   const [startDate, setStartDate] = useState(oneYearAgo())
   const [endDate, setEndDate] = useState(today())
   const [capital, setCapital] = useState('100000')
@@ -63,7 +65,7 @@ export default function Nifty500PaperBacktest() {
     setError(''); setJob(null); setBusy(true)
     try {
       const created = await nifty500PaperApi.startBacktest({
-        start_date: startDate, end_date: endDate,
+        strategy, start_date: startDate, end_date: endDate,
         starting_capital: Number(capital), cost_bps_per_side: Number(cost),
       })
       setJobId(created.job_id)
@@ -88,23 +90,41 @@ export default function Nifty500PaperBacktest() {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <Button variant="ghost" size="sm" asChild><Link to="/python"><ArrowLeft className="mr-2 h-4 w-4" />Python Strategies</Link></Button>
-        <h1 className="text-2xl font-bold">NIFTY 500 Swing — Paper Backtest</h1>
-        <p className="text-sm text-muted-foreground">Historical simulation only. No broker orders are placed.</p>
+        <h1 className="text-2xl font-bold">{strategy === 'nifty500_swing' ? 'NIFTY 500 Swing' : 'Kite Algo Bot'} — Paper Backtest</h1>
+        <p className="text-sm text-muted-foreground">Historical simulation only. No broker orders are placed. Choose the strategy you want to test.</p>
       </div>
-      <div className="flex items-center gap-2"><Button size="sm" variant="outline" asChild><Link to="/nifty500-paper/live">Live paper portfolio</Link></Button><Badge variant="outline">NSE cash · Paper only</Badge></div>
+      <div className="flex items-center gap-2">{strategy === 'nifty500_swing' && <Button size="sm" variant="outline" asChild><Link to="/nifty500-paper/live">Live paper portfolio</Link></Button>}<Badge variant="outline">NSE cash · Paper only</Badge></div>
     </div>
 
     <Card>
-      <CardHeader><CardTitle>Backtest settings</CardTitle><CardDescription>Signals use completed daily candles; simulated trades enter at the next available session open.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Backtest settings</CardTitle><CardDescription>{strategy === 'nifty500_swing' ? 'Signals use completed daily candles; simulated trades enter at the next available session open.' : 'Uses the Kite Algo Bot 10-stock universe and completed 5-minute candles; simulated entries occur at the next bar open. Historical intraday availability depends on your connected broker.'}</CardDescription></CardHeader>
       <CardContent>
-        <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2 xl:grid-cols-6">
+          <div className="space-y-2"><Label htmlFor="backtest-strategy">Strategy</Label>
+            <Select value={strategy} disabled={busy} onValueChange={value => {
+              const next = value as 'nifty500_swing' | 'kite_algo_bot'
+              setStrategy(next); setJob(null); setJobId('')
+              if (next === 'kite_algo_bot') {
+                const d = new Date(); d.setDate(d.getDate() - 30)
+                setStartDate(d.toISOString().slice(0, 10))
+              } else {
+                setStartDate(oneYearAgo())
+              }
+            }}>
+              <SelectTrigger id="backtest-strategy"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="nifty500_swing">NIFTY 500 Swing</SelectItem>
+                <SelectItem value="kite_algo_bot">Kite Algo Bot — Intraday</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
           <div className="space-y-2"><Label htmlFor="start-date">Start date</Label><Input id="start-date" type="date" value={startDate} max={endDate} onChange={e => setStartDate(e.target.value)} required /></div>
           <div className="space-y-2"><Label htmlFor="end-date">End date</Label><Input id="end-date" type="date" value={endDate} min={startDate} max={today()} onChange={e => setEndDate(e.target.value)} required /></div>
           <div className="space-y-2"><Label htmlFor="capital">Starting capital (₹)</Label><Input id="capital" type="number" min="1000" max="100000000" step="1000" value={capital} onChange={e => setCapital(e.target.value)} required /></div>
           <div className="space-y-2"><Label htmlFor="cost">Estimated cost (bps / side)</Label><Input id="cost" type="number" min="0" max="500" step="1" value={cost} onChange={e => setCost(e.target.value)} required /></div>
           <div className="flex items-end"><Button type="submit" className="w-full" disabled={busy || !startDate || !endDate}><Play className="mr-2 h-4 w-4" />{busy ? 'Running…' : 'Run backtest'}</Button></div>
         </form>
-        <p className="mt-3 text-xs text-muted-foreground">Cost is an editable estimate, not a broker tariff. Uses the current NIFTY 500 constituent list; historical constituent changes are not modelled.</p>
+        <p className="mt-3 text-xs text-muted-foreground">{strategy === 'nifty500_swing' ? 'Cost is an editable estimate, not a broker tariff. Uses the current NIFTY 500 constituent list; historical constituent changes are not modelled.' : 'Kite Algo Bot tests RELIANCE, HDFCBANK, ICICIBANK, INFY, TCS, SBIN, AXISBANK, KOTAKBANK, LT and BHARTIARTL. The default range is 30 days because 5-minute history may be limited by broker retention. Cost is an editable estimate, not a broker tariff.'}</p>
       </CardContent>
     </Card>
 
@@ -152,7 +172,7 @@ export default function Nifty500PaperBacktest() {
         </table></div>
         {!positions.length && <p className="py-4 text-sm text-muted-foreground">No open positions at the end of this backtest.</p>}
       </CardContent></Card>
-      <p className="text-xs text-muted-foreground">Universe coverage: {job?.result?.data_quality?.histories_loaded ?? '—'} / {job?.result?.data_quality?.universe_size ?? '—'} symbols ({job?.result?.data_quality?.coverage_pct ?? '—'}%). Model assumptions: next-session-open execution, five positions, maximum two per industry, 40-session rebalance, no leverage and no F&amp;O.</p>
+      <p className="text-xs text-muted-foreground">Data coverage: {job?.result?.data_quality?.histories_loaded ?? '—'} / {job?.result?.data_quality?.universe_size ?? '—'} symbols ({job?.result?.data_quality?.coverage_pct ?? '—'}%). {strategy === 'nifty500_swing' ? 'Model assumptions: next-session-open execution, five positions, maximum two per industry, 40-session rebalance, no leverage and no F&O.' : 'Model assumptions: 5-minute candles, next-bar-open simulated entries, up to four positions, 0.5% risk budget per trade, stop/target/time exits, no leverage and no F&O.'}</p>
     </div>}
   </div>
 }
