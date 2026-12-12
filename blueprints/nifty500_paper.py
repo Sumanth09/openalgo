@@ -264,7 +264,7 @@ def _fetch_kitebot_history(api_key: str, symbol: str, start: str, end: str) -> p
 def _run_kitebot_backtest(config: BacktestRequest) -> dict[str, Any]:
     from services.kitebot_paper_backtest_engine import SYMBOLS, run_backtest as run_kitebot_backtest
 
-    warmup = (date.fromisoformat(config.start) - timedelta(days=15)).isoformat()
+    warmup = (date.fromisoformat(config.start) - timedelta(days=7)).isoformat()
     frames: dict[str, pd.DataFrame] = {}
     errors: list[str] = []
     cache_root = Path(os.getenv("NIFTY500_PAPER_DIR", "/app/db/nifty500_paper")) / "kitebot_5m_cache"
