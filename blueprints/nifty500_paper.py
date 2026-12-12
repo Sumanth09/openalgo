@@ -761,7 +761,8 @@ def activate_live_paper_portfolio():
     api_key = get_api_key_for_tradingview(user_id) if user_id else None
     if not user_id or not api_key:
         return jsonify({"error": "An OpenAlgo API key is required for live market quotes."}), 400
-    body = request.get_json(silent=True) or {}    try:
+    body = request.get_json(silent=True) or {}
+    try:
         capital = float(body.get("capital", 100000))
         if not math.isfinite(capital) or not 1000 <= capital <= 100000000:
             raise ValueError
