@@ -246,13 +246,17 @@ def _fetch_kitebot_history(api_key: str, symbol: str, start: str, end: str) -> p
     if not required.issubset(frame.columns):
         raise ValueError(f"{symbol}: 5-minute history missing OHLCV columns; received {list(frame.columns)[:12]}")
     frame = frame[list(required)].copy()
-    frame["timestamp"] = pd.to_datetime(frame["timestamp"], errors="coerce", utc=True)
+    parsed_time = pd.to_datetime(frame["timestamp"], errors="coerce")
+    if parsed_time.dt.tz is None:
+        parsed_time = parsed_time.dt.tz_localize("Asia/Kolkata")
+    else:
+        parsed_time = parsed_time.dt.tz_convert("Asia/Kolkata")
+    frame["timestamp"] = parsed_time
     for col in ("open", "high", "low", "close", "volume"):
         frame[col] = pd.to_numeric(frame[col], errors="coerce")
     frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close", "volume"])
     if frame.empty:
         return None
-    frame["timestamp"] = frame["timestamp"].dt.tz_convert("Asia/Kolkata")
     frame = frame.set_index("timestamp").sort_index()
     return frame[~frame.index.duplicated(keep="last")]
 
