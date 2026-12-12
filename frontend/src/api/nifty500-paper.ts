@@ -16,7 +16,7 @@ export interface Nifty500BacktestJob {
 }
 
 export const nifty500PaperApi = {
-  startBacktest: async (input: { start_date: string; end_date: string; starting_capital: number; cost_bps_per_side: number }) => {
+  startBacktest: async (input: { strategy: "nifty500_swing" | "kite_algo_bot"; start_date: string; end_date: string; starting_capital: number; cost_bps_per_side: number }) => {
     const response = await webClient.post<{ job_id: string; status: string }>('/nifty500-paper/api/backtests', input)
     return response.data
   },
