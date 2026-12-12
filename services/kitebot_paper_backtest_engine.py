@@ -136,7 +136,8 @@ def run_backtest(
     if len(timeline) < 100:
         raise ValueError("The selected period has fewer than 100 usable 5-minute candles. Choose a longer period or check broker history availability.")
 
-    rate = (cost_bps + SLIPPAGE_BPS_PER_SIDE) / 10000.0
+    commission = cost_bps / 10000.0
+    slippage = SLIPPAGE_BPS_PER_SIDE / 10000.0
     cash = capital
     positions = {}
     pending = {}
@@ -168,18 +169,18 @@ def run_backtest(
                 continue
             if len(positions) >= MAX_POSITIONS or invested >= equity_now*MAX_CAPITAL_DEPLOYED_PCT/100:
                 continue
-            entry = float(bar.open)*(1+rate)
+            entry = float(bar.open)*(1+slippage)
             risk_per_share = entry-sig["stop"]
             if risk_per_share <= 0:
                 continue
             risk_budget = equity_now*RISK_PER_TRADE_PCT/100
             qty_risk = floor(risk_budget/risk_per_share)
-            qty_capital = floor(min(equity_now*0.20, cash)/(entry*(1+cost_bps/10000)))
+            qty_capital = floor(min(equity_now*0.20, cash)/(entry*(1+commission)))
             qty = max(0, min(qty_risk, qty_capital))
             if qty < 1:
                 continue
             cost = entry*qty
-            cash -= cost + cost*(cost_bps/10000)
+            cash -= cost + cost*commission
             positions[symbol] = {
                 "symbol": symbol, "qty": qty, "entry": entry,
                 "entry_time": ts.isoformat(), "stop": sig["stop"],
@@ -204,11 +205,11 @@ def run_backtest(
             elif pos["bars"] >= MAX_HOLDING_BARS:
                 exit_price, reason = float(bar.close), "TIME_EXIT"
             if exit_price is not None:
-                exit_fill = exit_price*(1-rate)
+                exit_fill = exit_price*(1-slippage)
                 gross = (exit_fill-pos["entry"])*pos["qty"]
-                charges = (pos["entry"]+exit_fill)*pos["qty"]*(cost_bps/10000)
+                charges = (pos["entry"]+exit_fill)*pos["qty"]*commission
                 net = gross-charges
-                cash += exit_fill*pos["qty"]
+                cash += exit_fill*pos["qty"]*(1-commission)
                 trades.append({
                     "symbol": symbol, "setup": pos["setup"], "score": pos["score"],
                     "entry_date": pos["entry_time"], "exit_date": ts.isoformat(),
@@ -232,7 +233,7 @@ def run_backtest(
             if sig:
                 pending[symbol] = sig
 
-        market_value = sum(p["qty"]*last_prices.get(s, p["entry"]) for s,p in positions.items())
+        market_value = sum(p["qty"]*last_prices.get(s, p["entry"])*(1-slippage)*(1-commission) for s,p in positions.items())
         equity = cash + market_value
         equity_peak = max(equity_peak, equity)
         curve.append({"date": ts.isoformat(), "cash": cash, "market_value": market_value, "equity": equity})
@@ -241,16 +242,17 @@ def run_backtest(
     for symbol, pos in positions.items():
         last = last_prices.get(symbol, pos["entry"])
         gross = (last-pos["entry"])*pos["qty"]
-        charges = (pos["entry"]+last)*pos["qty"]*(cost_bps/10000)
+        liquidation = last*(1-slippage)
+        charges = (pos["entry"]+liquidation)*pos["qty"]*commission
         open_positions.append({
             "symbol": symbol, "setup": pos["setup"], "quantity": pos["qty"],
             "entry_date": pos["entry_time"], "entry_price": pos["entry"],
             "last_price": last, "stop": pos["stop"], "target": pos["target"],
-            "unrealised_net_pnl": gross-charges,
+            "unrealised_net_pnl": liquidation*pos["qty"]*(1-commission) - pos["entry"]*pos["qty"]*(1+commission),
         })
     realised = sum(float(t["net_pnl"]) for t in trades)
     unrealised = sum(float(p["unrealised_net_pnl"]) for p in open_positions)
-    ending = cash + sum(p["qty"]*last_prices.get(s,p["entry"]) for s,p in positions.items())
+    ending = cash + sum(p["qty"]*last_prices.get(s,p["entry"])*(1-slippage)*(1-commission) for s,p in positions.items())
     wins = sum(float(t["net_pnl"]) > 0 for t in trades)
     profits = sum(max(0, float(t["net_pnl"])) for t in trades)
     losses = abs(sum(min(0, float(t["net_pnl"])) for t in trades))
