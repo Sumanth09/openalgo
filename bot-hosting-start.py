@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -55,6 +56,30 @@ try:
     os.chmod(env_path, 0o600)
 except OSError:
     pass
+
+# Launch the NIFTY500 strategy scheduler as a separate process. It remains
+# dry-run by default and will refuse to operate unless OpenAlgo Analyzer Mode
+# is explicitly confirmed by the strategy's read-only safety check.
+strategy_dir = ROOT / "strategies"
+strategy_script = strategy_dir / "run_nifty500_swing.py"
+if strategy_script.is_file() and os.environ.get("OPENALGO_API_KEY", "").strip():
+    os.environ.setdefault("OPENALGO_HOST", public_url)
+    os.environ.setdefault("NIFTY500_STATE_DIR", str(ROOT / "data"))
+    os.environ.setdefault("NIFTY500_ENABLE_ANALYZE_ORDERS", "NO")
+    (ROOT / "data").mkdir(parents=True, exist_ok=True)
+    log_handle = (ROOT / "data" / "nifty500_scheduler_stdout.log").open("a", encoding="utf-8")
+    subprocess.Popen(
+        [sys.executable, str(strategy_script)],
+        cwd=str(strategy_dir),
+        env=os.environ.copy(),
+        stdin=subprocess.DEVNULL,
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    print("[Bot-Hosting] NIFTY500 weekday scheduler launched (16:30 IST; orders disabled).", flush=True)
+else:
+    print("[Bot-Hosting] NIFTY500 scheduler not launched: strategy files or OPENALGO_API_KEY are missing.", flush=True)
 
 print(f"[Bot-Hosting] Starting OpenAlgo on 0.0.0.0:{server_port} ({public_url})", flush=True)
 os.execv(sys.executable, [sys.executable, str(ROOT / "app.py")])
