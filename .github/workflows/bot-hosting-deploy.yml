@@ -22,7 +22,7 @@ jobs:
     steps:
       - name: Configure Bot-Hosting deployment
         env:
-          BH_KEY: ${{ secrets.BOT_HOSTING_API_KEY }}
+          BH_KEY: \${{ secrets.BOT_HOSTING_API_KEY }}
           DEPLOYMENT_ID: b0b4579c-c2cf-4c82-9a0a-e185d3270465
           BH_API: https://bot-hosting.net/api/v1
         run: |
@@ -32,60 +32,60 @@ jobs:
           json=(-H "Content-Type: application/json")
 
           echo "Checking existing deployment..."
-          curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}" "${auth[@]}" > /tmp/deployment.json
+          curl -fsS "\${BH_API}/deployments/\${DEPLOYMENT_ID}" "\${auth[@]}" > /tmp/deployment.json
           jq '{id,name,state,resources,runtime,domains,node,port,ports}' /tmp/deployment.json
 
           echo "Activating public HTTPS domain..."
-          curl -fsS -X POST "${BH_API}/deployments/${DEPLOYMENT_ID}/domains" "${auth[@]}" > /tmp/domain.json
+          curl -fsS -X POST "\${BH_API}/deployments/\${DEPLOYMENT_ID}/domains" "\${auth[@]}" > /tmp/domain.json
           cat /tmp/domain.json
-          SUBDOMAIN="$(jq -r '.subdomain // empty' /tmp/domain.json)"
-          if [ -z "$SUBDOMAIN" ]; then
-            SUBDOMAIN="$(jq -r '.domains.subdomain // empty' /tmp/deployment.json)"
+          PUBLIC_URL="$(jq -r '.url // empty' /tmp/domain.json)"
+          if [ -z "$PUBLIC_URL" ]; then
+            SUBDOMAIN="$(jq -r '.subdomain // empty' /tmp/domain.json)"
+            if [ -z "$SUBDOMAIN" ]; then
+              SUBDOMAIN="$(jq -r '.domains.subdomain // empty' /tmp/deployment.json)"
+            fi
+            case "$SUBDOMAIN" in
+              http://*|https://*) PUBLIC_URL="$SUBDOMAIN" ;;
+              *.apps.bot-hosting.cloud) PUBLIC_URL="https://$SUBDOMAIN" ;;
+              *) PUBLIC_URL="https://\${SUBDOMAIN}.apps.bot-hosting.cloud" ;;
+            esac
           fi
-          if [ -z "$SUBDOMAIN" ]; then
-            echo "Bot-Hosting did not return a subdomain"; exit 1
-          fi
-          case "$SUBDOMAIN" in
-            http://*|https://*) PUBLIC_URL="$SUBDOMAIN" ;;
-            *.bot-hosting.cloud) PUBLIC_URL="https://$SUBDOMAIN" ;;
-            *) PUBLIC_URL="https://${SUBDOMAIN}.bot-hosting.cloud" ;;
-          esac
-          echo "Public URL selected: $PUBLIC_URL"
+          test -n "$PUBLIC_URL" || { echo "Bot-Hosting did not return a public URL"; exit 1; }
+          echo "Public URL: $PUBLIC_URL"
 
-          echo "Requesting resources suitable for the Python trading application..."
-          curl -fsS -X PATCH "${BH_API}/deployments/${DEPLOYMENT_ID}/resize" "${auth[@]}" "${json[@]}" \
+          echo "Requesting resources suitable for OpenAlgo..."
+          curl -fsS -X PATCH "\${BH_API}/deployments/\${DEPLOYMENT_ID}/resize" "\${auth[@]}" "\${json[@]}" \
             -d '{"ramMB":1024,"cpuPct":50,"storageMB":2048}' > /tmp/resize.json
           jq . /tmp/resize.json
 
-          echo "Pulling latest OpenAlgo source from GitHub..."
-          curl -fsS -X POST "${BH_API}/deployments/${DEPLOYMENT_ID}/sync" "${auth[@]}" > /tmp/sync.json
+          echo "Pulling latest OpenAlgo source..."
+          curl -fsS -X POST "\${BH_API}/deployments/\${DEPLOYMENT_ID}/sync" "\${auth[@]}" > /tmp/sync.json
           jq . /tmp/sync.json
 
-          echo "Setting public URL for OpenAlgo..."
-          curl -fsS -X POST "${BH_API}/deployments/${DEPLOYMENT_ID}/env" "${auth[@]}" "${json[@]}" \
+          echo "Setting the public URL..."
+          curl -fsS -X POST "\${BH_API}/deployments/\${DEPLOYMENT_ID}/env" "\${auth[@]}" "\${json[@]}" \
             -d "$(jq -nc --arg value "$PUBLIC_URL" '{key:"OPENALGO_PUBLIC_URL",value:$value,secret:false}')" > /tmp/env.json
           jq . /tmp/env.json
 
           echo "Configuring Python startup..."
-          curl -fsS -X PATCH "${BH_API}/deployments/${DEPLOYMENT_ID}/startup" "${auth[@]}" "${json[@]}" \
+          curl -fsS -X PATCH "\${BH_API}/deployments/\${DEPLOYMENT_ID}/startup" "\${auth[@]}" "\${json[@]}" \
             -d '{"runtime":"python","runtimeVersion":"3.12","entryFile":"bot-hosting-start.py","startCommand":"python -m pip install --disable-pip-version-check -r requirements.txt && exec python bot-hosting-start.py"}' > /tmp/startup.json
           jq . /tmp/startup.json
 
           echo "Applying changes and starting OpenAlgo..."
-          curl -fsS -X POST "${BH_API}/deployments/${DEPLOYMENT_ID}/apply" "${auth[@]}" "${json[@]}" \
-            -d '{"restart":true,"waitSeconds":90}' > /tmp/apply.json
-          jq '{state,resources,startup,http,direct,hint,logs,restarted}' /tmp/apply.json
+          APPLY_CODE="$(curl -sS -o /tmp/apply.json -w '%{http_code}' -X POST "\${BH_API}/deployments/\${DEPLOYMENT_ID}/apply" "\${auth[@]}" "\${json[@]}" \
+            -d '{"restart":true,"waitSeconds":20}')"
+          echo "Apply HTTP status: $APPLY_CODE"
+          cat /tmp/apply.json
+          case "$APPLY_CODE" in 2*) ;; *) exit 1 ;; esac
 
-          echo "Checking public page..."
-          sleep 5
-          curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/check" "${auth[@]}" > /tmp/check.json || true
-          jq '{url,status,ok,title,error,hint,note}' /tmp/check.json || cat /tmp/check.json
+          echo "Checking the public page..."
+          curl -fsS "\${BH_API}/deployments/\${DEPLOYMENT_ID}/check" "\${auth[@]}" > /tmp/check.json
+          jq '{url,status,ok,title,error,hint,note}' /tmp/check.json
 
           echo "Final diagnosis..."
-          curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/diagnose" "${auth[@]}" > /tmp/diagnose.json
+          curl -fsS "\${BH_API}/deployments/\${DEPLOYMENT_ID}/diagnose" "\${auth[@]}" > /tmp/diagnose.json
           jq '{state,resources,startup,http,hint,logs}' /tmp/diagnose.json
-
-          echo "PUBLIC_URL=$PUBLIC_URL" >> "$GITHUB_STEP_SUMMARY"
           echo "### OpenAlgo Bot-Hosting deployment" >> "$GITHUB_STEP_SUMMARY"
           echo "Public URL: $PUBLIC_URL" >> "$GITHUB_STEP_SUMMARY"
           echo "Deployment state: $(jq -r '.state // "unknown"' /tmp/diagnose.json)" >> "$GITHUB_STEP_SUMMARY"
