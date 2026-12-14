@@ -13,7 +13,7 @@ import shutil
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent  # Repository root on Bot-Hosting runtime
+ROOT = Path(__file__).resolve().parent  # Repository root for this runtime
 env_path = ROOT / ".env"
 sample_path = ROOT / ".sample.env"
 
