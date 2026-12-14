@@ -1,0 +1,21 @@
+name: Bot-Hosting diagnostics
+on:
+  push:
+    branches:
+      - bot-hosting-api-check
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read deployment diagnostics
+        env:
+          BH_KEY: ${{ secrets.BOT_HOSTING_API_KEY }}
+        run: |
+          set -e
+          curl -fsS -H "Authorization: Bearer $BH_KEY" "https://bot-hosting.net/api/v1/deployments/b0b4579c-c2cf-4c82-9a0a-e185d3270465/diagnose" -o diagnose.json
+          curl -fsS -H "Authorization: Bearer $BH_KEY" "https://bot-hosting.net/api/v1/deployments/b0b4579c-c2cf-4c82-9a0a-e185d3270465/startup" -o startup.json
+          curl -fsS -H "Authorization: Bearer $BH_KEY" "https://bot-hosting.net/api/v1/deployments/b0b4579c-c2cf-4c82-9a0a-e185d3270465/git" -o git.json
+          python -c "import json; print('DIAGNOSE',json.dumps(json.load(open('diagnose.json')))[:10000]); print('STARTUP',json.dumps(json.load(open('startup.json')))[:2000]); print('GIT',json.dumps(json.load(open('git.json')))[:2000])"
