@@ -18,9 +18,9 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
-      - name: Configure Bot-Hosting deployment
+      - name: Configure and start OpenAlgo
         env:
           BH_KEY: \${{ secrets.BOT_HOSTING_API_KEY }}
           DEPLOYMENT_ID: b0b4579c-c2cf-4c82-9a0a-e185d3270465
@@ -31,9 +31,9 @@ jobs:
           auth=(-H "Authorization: Bearer $BH_KEY")
           json=(-H "Content-Type: application/json")
 
-          echo "Checking existing deployment..."
+          echo "Checking deployment..."
           curl -fsS "\${BH_API}/deployments/\${DEPLOYMENT_ID}" "\${auth[@]}" > /tmp/deployment.json
-          jq '{id,name,state,resources,runtime,domains,node,port,ports}' /tmp/deployment.json
+          jq '{id,name,state,resources,domains,node,port,ports}' /tmp/deployment.json
 
           echo "Activating public HTTPS domain..."
           curl -fsS -X POST "\${BH_API}/deployments/\${DEPLOYMENT_ID}/domains" "\${auth[@]}" > /tmp/domain.json
@@ -41,51 +41,65 @@ jobs:
           PUBLIC_URL="$(jq -r '.url // empty' /tmp/domain.json)"
           if [ -z "$PUBLIC_URL" ]; then
             SUBDOMAIN="$(jq -r '.subdomain // empty' /tmp/domain.json)"
-            if [ -z "$SUBDOMAIN" ]; then
-              SUBDOMAIN="$(jq -r '.domains.subdomain // empty' /tmp/deployment.json)"
-            fi
-            case "$SUBDOMAIN" in
-              http://*|https://*) PUBLIC_URL="$SUBDOMAIN" ;;
-              *.apps.bot-hosting.cloud) PUBLIC_URL="https://$SUBDOMAIN" ;;
-              *) PUBLIC_URL="https://\${SUBDOMAIN}.apps.bot-hosting.cloud" ;;
-            esac
+            PUBLIC_URL="https://\${SUBDOMAIN}.apps.bot-hosting.cloud"
           fi
-          test -n "$PUBLIC_URL" || { echo "Bot-Hosting did not return a public URL"; exit 1; }
+          test -n "$PUBLIC_URL" || { echo "No public URL returned"; exit 1; }
           echo "Public URL: $PUBLIC_URL"
 
-          echo "Requesting resources suitable for OpenAlgo..."
+          echo "Resizing deployment for OpenAlgo..."
           curl -fsS -X PATCH "\${BH_API}/deployments/\${DEPLOYMENT_ID}/resize" "\${auth[@]}" "\${json[@]}" \
             -d '{"ramMB":1024,"cpuPct":50,"storageMB":2048}' > /tmp/resize.json
           jq . /tmp/resize.json
 
-          echo "Pulling latest OpenAlgo source..."
+          echo "Syncing latest repository code..."
           curl -fsS -X POST "\${BH_API}/deployments/\${DEPLOYMENT_ID}/sync" "\${auth[@]}" > /tmp/sync.json
           jq . /tmp/sync.json
 
-          echo "Setting the public URL..."
+          echo "Saving the public URL in deployment environment..."
           curl -fsS -X POST "\${BH_API}/deployments/\${DEPLOYMENT_ID}/env" "\${auth[@]}" "\${json[@]}" \
             -d "$(jq -nc --arg value "$PUBLIC_URL" '{key:"OPENALGO_PUBLIC_URL",value:$value,secret:false}')" > /tmp/env.json
           jq . /tmp/env.json
 
-          echo "Configuring Python startup..."
+          echo "Configuring Python 3.12 startup..."
           curl -fsS -X PATCH "\${BH_API}/deployments/\${DEPLOYMENT_ID}/startup" "\${auth[@]}" "\${json[@]}" \
             -d '{"runtime":"python","runtimeVersion":"3.12","entryFile":"bot-hosting-start.py","startCommand":"python -m pip install --disable-pip-version-check -r requirements.txt && exec python bot-hosting-start.py"}' > /tmp/startup.json
           jq . /tmp/startup.json
 
-          echo "Applying changes and starting OpenAlgo..."
-          APPLY_CODE="$(curl -sS -o /tmp/apply.json -w '%{http_code}' -X POST "\${BH_API}/deployments/\${DEPLOYMENT_ID}/apply" "\${auth[@]}" "\${json[@]}" \
-            -d '{"restart":true,"waitSeconds":20}')"
-          echo "Apply HTTP status: $APPLY_CODE"
-          cat /tmp/apply.json
-          case "$APPLY_CODE" in 2*) ;; *) exit 1 ;; esac
+          echo "Waiting for Bot-Hosting to finish applying the runtime change..."
+          STATE=""
+          for attempt in $(seq 1 18); do
+            curl -fsS "\${BH_API}/deployments/\${DEPLOYMENT_ID}/diagnose" "\${auth[@]}" > /tmp/diagnose.json
+            STATE="$(jq -r '.state // "unknown"' /tmp/diagnose.json)"
+            echo "Deployment state: $STATE (check $attempt/18)"
+            case "$STATE" in
+              running|offline) break ;;
+              *) sleep 10 ;;
+            esac
+          done
 
-          echo "Checking the public page..."
+          if [ "$STATE" = "offline" ]; then
+            echo "Starting OpenAlgo..."
+            POWER_CODE="$(curl -sS -o /tmp/power.json -w '%{http_code}' -X POST "\${BH_API}/deployments/\${DEPLOYMENT_ID}/power" "\${auth[@]}" "\${json[@]}" -d '{"action":"start"}')"
+            echo "Start HTTP status: $POWER_CODE"
+            cat /tmp/power.json
+            case "$POWER_CODE" in 2*) ;; *) exit 1 ;; esac
+          elif [ "$STATE" != "running" ]; then
+            echo "Deployment did not reach a startable state."
+            cat /tmp/diagnose.json
+            exit 1
+          fi
+
+          echo "Checking public HTTPS endpoint..."
           curl -fsS "\${BH_API}/deployments/\${DEPLOYMENT_ID}/check" "\${auth[@]}" > /tmp/check.json
           jq '{url,status,ok,title,error,hint,note}' /tmp/check.json
+          if [ "$(jq -r '.ok // false' /tmp/check.json)" != "true" ]; then
+            echo "Public endpoint did not return a successful response."
+            exit 1
+          fi
 
           echo "Final diagnosis..."
-          curl -fsS "\${BH_API}/deployments/\${DEPLOYMENT_ID}/diagnose" "\${auth[@]}" > /tmp/diagnose.json
-          jq '{state,resources,startup,http,hint,logs}' /tmp/diagnose.json
+          curl -fsS "\${BH_API}/deployments/\${DEPLOYMENT_ID}/diagnose" "\${auth[@]}" > /tmp/final.json
+          jq '{state,resources,startup,http,hint,logs}' /tmp/final.json
           echo "### OpenAlgo Bot-Hosting deployment" >> "$GITHUB_STEP_SUMMARY"
           echo "Public URL: $PUBLIC_URL" >> "$GITHUB_STEP_SUMMARY"
-          echo "Deployment state: $(jq -r '.state // "unknown"' /tmp/diagnose.json)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Deployment state: $(jq -r '.state // "unknown"' /tmp/final.json)" >> "$GITHUB_STEP_SUMMARY"
