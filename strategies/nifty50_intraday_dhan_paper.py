@@ -121,7 +121,7 @@ def load_instrument_master():
         response = requests.get(INSTRUMENT_MASTER_URL, timeout=30)
         response.raise_for_status()
         raw = response.content
-        if raw[:2] == b"\\x1f\\x8b":
+        if raw[:2] == bytes([0x1f, 0x8b]):
             import gzip
             raw = gzip.decompress(raw)
         rows = json.loads(raw.decode("utf-8"))
@@ -407,17 +407,17 @@ def main():
 
     load_instrument_master()
 
-    # Resolve all security ids upfront
+    # Resolve all Upstox instrument keys upfront
     sym_to_id: dict[str, str] = {}
     for sym in SYMBOLS:
         sid = resolve_instrument_key(sym)
         if sid:
             sym_to_id[sym] = sid
         else:
-            log.warning(f"Could not resolve security id for {sym} — skipping")
+            log.warning(f"Could not resolve Upstox instrument key for {sym} — skipping")
     if not sym_to_id:
         log.error("No symbols resolved. Check Upstox NSE instrument master and symbol names.")
-        print("@@UPSTOX_OUTPUT " + json.dumps({"status": "failed"}))
+        print("@@STRATEGY_OUTPUT " + json.dumps({"status": "failed"}))
         return
 
     ledger = PaperLedger()
@@ -436,7 +436,7 @@ def main():
                 ltp = ltps.get(sym_to_id[sym])
                 if ltp:
                     ledger.close_position(sym, ltp, "EOD_EXIT")
-            print("@@DHAN_OUTPUT " + json.dumps({"status": "done"}))
+            print("@@STRATEGY_OUTPUT " + json.dumps({"status": "done"}))
             break
 
         # Skip outside market hours (9:15 – 15:30)
@@ -446,15 +446,15 @@ def main():
             continue
 
         # --- Fetch LTPs for all symbols ---
-        all_ids = list(sym_to_id.values())
-        ltps_by_key  = fetch_ltp(all_keys)
+        all_keys = list(sym_to_id.values())
+        ltps_by_key = fetch_ltp(all_keys)
         ltps_by_sym = {key_to_sym[k]: v for k, v in ltps_by_key.items() if k in key_to_sym}
 
         # --- Update exits for open positions ---
         ledger.update_exits(ltps_by_sym)
 
         # --- Scan for new entries ---
-        if ledger.can_trade(ltps_by_id):
+        if ledger.can_trade(ltps_by_key):
             for sym, sid in sym_to_id.items():
                 if sym in ledger.positions:
                     continue
@@ -467,7 +467,7 @@ def main():
                 time.sleep(1.5)   # gentle throttle between symbol scans
 
         # --- Dashboard outputs ---
-        eq      = ledger.equity(ltps_by_id)
+        eq      = ledger.equity(ltps_by_key)
         day_pnl = eq - ledger.day_start_eq
         print("@@DHAN_OUTPUT " + json.dumps({
             "cash":           round(ledger.cash, 2),
