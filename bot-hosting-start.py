@@ -81,5 +81,25 @@ if strategy_script.is_file() and os.environ.get("OPENALGO_API_KEY", "").strip():
 else:
     print("[Bot-Hosting] NIFTY500 scheduler not launched: strategy files or OPENALGO_API_KEY are missing.", flush=True)
 
+# Start the Dhan-backed NIFTY50 intraday monitor only when its access token
+# is configured. It is paper-only and never submits broker orders.
+intraday_script = strategy_dir / "run_nifty50_intraday.py"
+if intraday_script.is_file() and os.environ.get("DHAN_ACCESS_TOKEN", "").strip():
+    os.environ.setdefault("NIFTY50_STATE_DIR", str(ROOT / "data"))
+    (ROOT / "data").mkdir(parents=True, exist_ok=True)
+    intraday_log = (ROOT / "data" / "nifty50_intraday_stdout.log").open("a", encoding="utf-8")
+    subprocess.Popen(
+        [sys.executable, str(intraday_script)],
+        cwd=str(strategy_dir),
+        env=os.environ.copy(),
+        stdin=subprocess.DEVNULL,
+        stdout=intraday_log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    print("[Bot-Hosting] NIFTY50 intraday paper scheduler launched (weekdays 09:00 IST).", flush=True)
+else:
+    print("[Bot-Hosting] NIFTY50 intraday scheduler not launched: DHAN_ACCESS_TOKEN is not configured.", flush=True)
+
 print(f"[Bot-Hosting] Starting OpenAlgo on 0.0.0.0:{server_port} ({public_url})", flush=True)
 os.execv(sys.executable, [sys.executable, str(ROOT / "app.py")])
