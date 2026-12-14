@@ -86,6 +86,12 @@ jobs:
             exit 1
           fi
 
+          echo "Waiting for the app process and collecting its startup logs..."
+          curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/logs?size=150&waitSeconds=45" -H "Authorization: Bearer $BH_KEY" > /tmp/logs.json
+          jq '{logs,hint}' /tmp/logs.json
+          curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/diagnose" -H "Authorization: Bearer $BH_KEY" > /tmp/precheck.json
+          jq '{state,startup,http,hint,logs}' /tmp/precheck.json
+
           echo "Checking public HTTPS endpoint..."
           curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/check" -H "Authorization: Bearer $BH_KEY" > /tmp/check.json
           jq '{url,status,ok,title,error,hint,note}' /tmp/check.json
