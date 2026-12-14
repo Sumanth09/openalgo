@@ -462,29 +462,29 @@ def main():
                 sig = evaluate(df)
                 if sig:
                     log.info(f"Signal: {sym} {sig}")
-                    if ledger.can_trade(ltps_by_id):
+                    if ledger.can_trade(ltps_by_key):
                         ledger.open_position(sym, sid, sig)
                 time.sleep(1.5)   # gentle throttle between symbol scans
 
         # --- Dashboard outputs ---
         eq      = ledger.equity(ltps_by_key)
         day_pnl = eq - ledger.day_start_eq
-        print("@@DHAN_OUTPUT " + json.dumps({
+        print("@@STRATEGY_OUTPUT " + json.dumps({
             "cash":           round(ledger.cash, 2),
             "realized_pnl":   round(ledger.realized_pnl, 2),
             "open_positions": len(ledger.positions),
             "day_pnl":        round(day_pnl, 2),
         }))
-        print("@@DHAN_OUTPUT " + json.dumps({
+        print("@@STRATEGY_OUTPUT " + json.dumps({
             "pnl_curve": {"x": int(now.timestamp() * 1000), "y": round(eq, 2)}
         }))
         if ledger.trade_log:
-            print("@@DHAN_OUTPUT " + json.dumps({"trades_log": ledger.trade_log}))
+            print("@@STRATEGY_OUTPUT " + json.dumps({"trades_log": ledger.trade_log}))
 
         time.sleep(POLL_SECONDS)
 
     log.info("Strategy stopped.")
-    print("@@DHAN_OUTPUT " + json.dumps({"status": "stopped"}))
+    print("@@STRATEGY_OUTPUT " + json.dumps({"status": "stopped"}))
 
 if __name__ == "__main__":
     main()
