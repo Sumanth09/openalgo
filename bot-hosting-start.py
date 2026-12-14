@@ -45,11 +45,11 @@ updates = {
 text = env_path.read_text(encoding="utf-8")
 for key, value in updates.items():
     line = f"{key} = '{value}'"
-    pattern = re.compile(rf"(?m)^\\s*{re.escape(key)}\\s*=.*$")
+    pattern = re.compile(rf"(?m)^\s*{re.escape(key)}\s*=.*$")
     if pattern.search(text):
         text = pattern.sub(line, text, count=1)
     else:
-        text += f"\\n{line}\\n"
+        text += f"\n{line}\n"
 env_path.write_text(text, encoding="utf-8")
 try:
     os.chmod(env_path, 0o600)
