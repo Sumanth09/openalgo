@@ -324,7 +324,7 @@ class PaperLedger:
             return False
         return True
 
-    def open_position(self, symbol: str, security_id: str, sig: dict):
+    def open_position(self, symbol: str, instrument_key: str, sig: dict):
         price  = sig["price"] * (1 + SLIPPAGE_PCT)
         risk   = STARTING_CAPITAL * RISK_PER_TRADE_PCT / 100
         sl_pts = price - sig["stop"]
@@ -339,7 +339,7 @@ class PaperLedger:
             return
         self.cash -= cost
         self.positions[symbol] = {
-            "security_id": security_id,
+            "instrument_key": instrument_key,
             "entry":    round(price, 2),
             "qty":      qty,
             "stop":     sig["stop"],
