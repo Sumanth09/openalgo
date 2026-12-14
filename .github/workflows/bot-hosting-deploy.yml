@@ -86,17 +86,24 @@ jobs:
             exit 1
           fi
 
-          echo "Waiting for the app process and collecting its startup logs..."
-          curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/logs?size=150&waitSeconds=45" -H "Authorization: Bearer $BH_KEY" > /tmp/logs.json
-          jq '{logs,hint}' /tmp/logs.json
-          curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/diagnose" -H "Authorization: Bearer $BH_KEY" > /tmp/precheck.json
-          jq '{state,startup,http,hint,logs}' /tmp/precheck.json
-
-          echo "Checking public HTTPS endpoint..."
-          curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/check" -H "Authorization: Bearer $BH_KEY" > /tmp/check.json
-          jq '{url,status,ok,title,error,hint,note}' /tmp/check.json
-          if [ "$(jq -r '.ok // false' /tmp/check.json)" != "true" ]; then
-            echo "Public endpoint did not return a successful response."
+          echo "Waiting for OpenAlgo installation and public HTTPS readiness (up to 8 minutes)..."
+          READY=false
+          for attempt in $(seq 1 10); do
+            echo "Startup wait/check $attempt of 10"
+            curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/logs?size=150&waitSeconds=45" -H "Authorization: Bearer $BH_KEY" > /tmp/logs.json
+            jq '{logs,hint}' /tmp/logs.json
+            curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/check" -H "Authorization: Bearer $BH_KEY" > /tmp/check.json
+            jq '{url,status,ok,title,error,hint,note}' /tmp/check.json
+            if [ "$(jq -r '.ok // false' /tmp/check.json)" = "true" ]; then
+              READY=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$READY" != "true" ]; then
+            echo "Public endpoint did not become ready within the startup window."
+            curl -fsS "${BH_API}/deployments/${DEPLOYMENT_ID}/diagnose" -H "Authorization: Bearer $BH_KEY" > /tmp/precheck.json
+            jq '{state,startup,http,hint,logs}' /tmp/precheck.json
             exit 1
           fi
 
