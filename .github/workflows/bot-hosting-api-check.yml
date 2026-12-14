@@ -1,5 +1,4 @@
-name: Bot-Hosting API connectivity check
-
+name: Bot-Hosting deployment diagnostics
 on:
   push:
     branches:
@@ -7,38 +6,46 @@ on:
     paths:
       - .github/workflows/bot-hosting-api-check.yml
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
-  verify-api:
+  inspect:
     runs-on: ubuntu-latest
     steps:
-      - name: Check Bot-Hosting API access (no secrets printed)
+      - name: Inspect existing Bot-Hosting deployment without exposing secrets
         env:
-          BOT_HOSTING_API_KEY: ${{ secrets.BOT_HOSTING_API_KEY }}
+          BH_KEY: ${{ secrets.BOT_HOSTING_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "${BOT_HOSTING_API_KEY}" ]]; then
-            echo "::error::GitHub secret BOT_HOSTING_API_KEY is missing or unavailable to this workflow."
-            exit 1
-          fi
-          code="$(curl --silent --show-error --output /tmp/bh-response.json --write-out '%{http_code}' \
-            --header "Authorization: Bearer ${BOT_HOSTING_API_KEY}" \
-            --header "Accept: application/json" \
-            https://bot-hosting.net/api/v1/deployments)"
-          if [[ "$code" != "200" ]]; then
-            echo "::error::Bot-Hosting API returned HTTP $code. Check the key and deployments:read scope."
-            exit 1
-          fi
+          id="b0b4579c-c2cf-4c82-9a0a-e185d3270465"
+          base="https://bot-hosting.net/api/v1/deployments/$id"
+          for pair in "diagnose:$base/diagnose" "startup:$base/startup" "git:$base/git" "tree:$base/files/tree" "env:$base/env" "backups:$base/backups"; do
+            name="${pair%%:*}"
+            url="${pair#*:}"
+            code="$(curl -sS -o "/tmp/$name.json" -w '%{http_code}' -H "Authorization: Bearer $BH_KEY" -H 'Accept: application/json' "$url")"
+            echo "$name HTTP $code"
+          done
           python - <<'PY'
           import json
-          with open("/tmp/bh-response.json", encoding="utf-8") as f:
-              data = json.load(f)
-          items = data if isinstance(data, list) else data.get("deployments", [])
-          print(f"Bot-Hosting API authentication successful. Deployments visible: {len(items)}")
-          for item in items:
-              print(f"- {item.get('name', 'unnamed')} | state={item.get('state', 'unknown')} | id={item.get('id', 'not-returned')}")
+          def read(n):
+              try:
+                  with open('/tmp/'+n+'.json',encoding='utf-8') as f: return json.load(f)
+              except Exception: return {}
+          d=read('diagnose')
+          print('DIAGNOSE:',json.dumps(d,ensure_ascii=False)[:12000])
+          s=read('startup')
+          print('STARTUP:',json.dumps(s,ensure_ascii=False)[:3000])
+          g=read('git')
+          print('GIT:',json.dumps(g,ensure_ascii=False)[:3000])
+          t=read('tree')
+          print('TREE:',json.dumps(t,ensure_ascii=False)[:12000])
+          e=read('env')
+          if isinstance(e,dict):
+              print('ENVIRONMENT KEYS:', sorted(e.keys()))
+              for k in ('variables','items','env'):
+                  if isinstance(e.get(k),list):
+                      print('ENV VARIABLE NAMES:',[x.get('key') for x in e[k] if isinstance(x,dict)])
+          b=read('backups')
+          print('BACKUPS:',json.dumps(b,ensure_ascii=False)[:3000])
           PY
