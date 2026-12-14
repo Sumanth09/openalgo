@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Kite Algo Bot -> Dhan Cloud Code Runner adaptation.
-PAPER-ONLY: no real orders are placed.
+NIFTY 50 Intraday Multi-Signal strategy using Upstox market data.
+PAPER-ONLY: no real orders are placed. Upstox is used for market data only.
 All config is defined as constants below — edit them directly.
 """
 from __future__ import annotations
@@ -20,16 +20,15 @@ import pandas as pd
 import requests
 
 # --- Credentials ---
-CLIENT_ID = os.getenv("DHAN_CLIENT_ID", "").strip()
-ACCESS_TOKEN = os.getenv("DHAN_ACCESS_TOKEN", "").strip()
+ACCESS_TOKEN = os.getenv("UPSTOX_ACCESS_TOKEN", "").strip()
 if not ACCESS_TOKEN:
-    raise RuntimeError("DHAN_ACCESS_TOKEN is missing; configure it in Bot-Hosting environment variables.")
+    raise RuntimeError("UPSTOX_ACCESS_TOKEN is missing; configure a current Upstox access token in Bot-Hosting.")
 
 # --- IST Timezone ---
 IST = timezone(timedelta(hours=5, minutes=30))
 
 # --- Strategy Configuration (edit these directly) ---
-STRATEGY_NAME      = "NIFTY 50 Intraday Multi-Signal - Dhan Paper"
+STRATEGY_NAME      = "NIFTY 50 Intraday Multi-Signal - Upstox Paper"
 STARTING_CAPITAL   = 200000.0
 RISK_PER_TRADE_PCT = 0.5
 MAX_DAILY_LOSS_PCT = 3.0
@@ -48,7 +47,7 @@ SYMBOLS = [
 ]
 
 # --- Dashboard Schema ---
-print("@@DHAN_SCHEMA " + json.dumps({"outputs": [
+print("@@STRATEGY_SCHEMA " + json.dumps({"outputs": [
     {"id": "status",        "kind": "status",    "label": "Bot Status"},
     {"id": "cash",          "kind": "metric",    "label": "Available Cash",    "unit": "INR"},
     {"id": "realized_pnl",  "kind": "metric",    "label": "Realized P&L",      "unit": "INR"},
@@ -71,7 +70,7 @@ print("@@DHAN_SCHEMA " + json.dumps({"outputs": [
 
 # --- Logging ---
 logging.basicConfig(level=logging.INFO, format="%(asctime)s IST | %(levelname)s | %(message)s")
-log = logging.getLogger("kitebot_dhan")
+log = logging.getLogger("nifty50_upstox_paper")
 
 STOP = False
 def _stop(s, f):
@@ -88,108 +87,111 @@ def rate_limited(gap=1.2):
         time.sleep(gap - dt)
     _LAST_CALL["t"] = time.time()
 
-# --- Dhan API helpers ---
-BASE_URL = "https://api.dhan.co/v2"
-HEADERS  = {"access-token": ACCESS_TOKEN, "Content-Type": "application/json"}
+# --- Upstox API helpers ---
+BASE_URL = "https://api.upstox.com"
+HEADERS = {
+    "Authorization": f"Bearer {ACCESS_TOKEN}",
+    "Accept": "application/json",
+    "Content-Type": "application/json",
+}
+INSTRUMENT_MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 
 def now_ist():
     return datetime.now(IST)
 
-def _get(path):
+def api_get(url, params=None):
     rate_limited()
     try:
-        r = requests.get(f"{BASE_URL}{path}", headers=HEADERS, timeout=10)
-        r.raise_for_status()
-        return r.json()
-    except Exception as e:
-        log.error(f"GET {path} failed: {e}")
-        return None
-
-def _post(path, body, gap=1.2):
-    rate_limited(gap)
-    try:
-        r = requests.post(f"{BASE_URL}{path}", headers=HEADERS, json=body, timeout=10)
-        r.raise_for_status()
-        return r.json()
-    except Exception as e:
-        log.error(f"POST {path} failed: {e}")
-        return None
-
-# --- Scrip master (resolve security ids) ---
-_SCRIP_CACHE: list[dict] = []
-
-def load_scrip_master():
-    global _SCRIP_CACHE
-    try:
-        r = requests.get("https://images.dhan.co/api-data/api-scrip-master.csv", timeout=20)
-        r.raise_for_status()
-        _SCRIP_CACHE = list(csv.DictReader(io.StringIO(r.text)))
-        log.info(f"Scrip master loaded: {len(_SCRIP_CACHE)} rows")
-    except Exception as e:
-        log.error(f"Could not load scrip master: {e}")
-
-def resolve_id(symbol: str, segment: str = "NSE_EQ") -> str | None:
-    for row in _SCRIP_CACHE:
-        if (row.get("SEM_TRADING_SYMBOL", "").upper() == symbol.upper()
-                and segment in row.get("SEM_EXM_EXCH_ID", "")):
-            return row.get("SEM_SMST_SECURITY_ID")
-    return None
-
-# --- Market data ---
-def fetch_ltp(security_ids: list[str]) -> dict[str, float]:
-    """Return {security_id: ltp} for a batch of NSE_EQ ids."""
-    body = {"NSE_EQ": [int(sid) for sid in security_ids]}
-    resp = _post("/marketfeed/ltp", body)
-    if not resp:
-        return {}
-    data = resp.get("data", {}).get("NSE_EQ", {})
-    return {str(k): float(v.get("last_price", 0)) for k, v in data.items()}
-
-def fetch_bars(security_id: str, symbol: str) -> pd.DataFrame | None:
-    """Fetch 5-min intraday candles for the last 5 trading days."""
-    end   = now_ist().date()
-    start = end - timedelta(days=7)
-    body  = {
-        "securityId":      security_id,
-        "exchangeSegment": "NSE_EQ",
-        "instrument":      "EQUITY",
-        "interval":        "5",
-        "fromDate":        start.strftime("%Y-%m-%d"),
-        "toDate":          end.strftime("%Y-%m-%d"),
-    }
-    resp = _post("/charts/intraday", body)
-    if not resp:
-        return None
-    # Check for data subscription error
-    if isinstance(resp, dict):
-        msg = str(resp.get("message", "") or resp.get("remarks", "")).lower()
-        if any(k in msg for k in ("not subscribed", "data api", "dh-905", "not available")):
-            log.error(
-                "Market data unavailable: your Dhan account is not subscribed to the Data APIs. "
-                "Enable it at web.dhan.co -> Profile / My Account -> DhanHQ Trading APIs "
-                "(https://dhanhq.co) -> subscribe to the Data API plan, then regenerate your "
-                "access token and re-run."
-            )
+        response = requests.get(url, headers=HEADERS, params=params, timeout=20)
+        if response.status_code == 401:
+            log.error("Upstox access token is invalid or expired. Refresh today's token and update UPSTOX_ACCESS_TOKEN.")
             return None
-    arrays = resp.get("data") or resp
+        response.raise_for_status()
+        return response.json()
+    except Exception as exc:
+        log.error("Upstox GET %s failed: %s", url, exc)
+        return None
+
+# --- Instrument master: resolve trading symbols to stable Upstox instrument keys ---
+_INSTRUMENTS: dict[str, str] = {}
+
+def load_instrument_master():
+    global _INSTRUMENTS
     try:
-        df = pd.DataFrame({
-            "open":      arrays["open"],
-            "high":      arrays["high"],
-            "low":       arrays["low"],
-            "close":     arrays["close"],
-            "volume":    arrays["volume"],
-            "timestamp": arrays["timestamp"],
-        })
-    except (KeyError, TypeError):
-        log.warning(f"Unexpected candle response for {symbol}")
+        response = requests.get(INSTRUMENT_MASTER_URL, timeout=30)
+        response.raise_for_status()
+        raw = response.content
+        if raw[:2] == b"\\x1f\\x8b":
+            import gzip
+            raw = gzip.decompress(raw)
+        rows = json.loads(raw.decode("utf-8"))
+        for row in rows:
+            if (row.get("segment") == "NSE_EQ"
+                    and row.get("instrument_type") == "EQ"
+                    and row.get("exchange") == "NSE"):
+                symbol = str(row.get("trading_symbol", "")).upper()
+                key = row.get("instrument_key")
+                if symbol and key:
+                    _INSTRUMENTS[symbol] = key
+        log.info("Upstox NSE equity instrument master loaded: %d symbols", len(_INSTRUMENTS))
+    except Exception:
+        log.exception("Could not load Upstox NSE instrument master")
+
+def resolve_instrument_key(symbol: str) -> str | None:
+    return _INSTRUMENTS.get(symbol.upper())
+
+# --- Market data: Upstox V3 ---
+def fetch_ltp(instrument_keys: list[str]) -> dict[str, float]:
+    if not instrument_keys:
+        return {}
+    payload = api_get(
+        f"{BASE_URL}/v3/market-quote/quotes",
+        params={"instrument_key": ",".join(instrument_keys)},
+    )
+    if not payload or payload.get("status") != "success":
+        return {}
+    result = {}
+    for item in (payload.get("data") or {}).values():
+        key = item.get("instrument_token")
+        price = item.get("last_price")
+        if key and price is not None:
+            result[str(key)] = float(price)
+    return result
+
+def fetch_bars(instrument_key: str, symbol: str) -> pd.DataFrame | None:
+    """Fetch recent 5-minute NSE equity candles using Upstox Historical Candle V3."""
+    end = now_ist().date()
+    start = end - timedelta(days=7)
+    from urllib.parse import quote
+    encoded_key = quote(instrument_key, safe="")
+    url = (
+        f"{BASE_URL}/v3/historical-candle/{encoded_key}/minutes/5/"
+        f"{end.strftime('%Y-%m-%d')}/{start.strftime('%Y-%m-%d')}"
+    )
+    payload = api_get(url)
+    if not payload or payload.get("status") != "success":
         return None
-    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s", utc=True).dt.tz_convert(IST)
-    df = df.set_index("timestamp").sort_index()
-    df = df[~df.index.duplicated(keep="last")]
-    if len(df) < 35:
+    candles = (payload.get("data") or {}).get("candles") or []
+    if not candles:
         return None
-    return df
+    try:
+        df = pd.DataFrame(
+            candles,
+            columns=["timestamp", "open", "high", "low", "close", "volume", "oi"],
+        )
+        df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True).dt.tz_convert(IST)
+        for col in ["open", "high", "low", "close", "volume"]:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = df.dropna(subset=["open", "high", "low", "close", "volume"])
+        df = df.set_index("timestamp").sort_index()
+        df = df[~df.index.duplicated(keep="last")]
+        if len(df) < 35:
+            log.info("%s: only %d candles returned; need at least 35.", symbol, len(df))
+            return None
+        return df
+    except Exception:
+        log.exception("Could not parse Upstox candles for %s", symbol)
+        return None
 
 # --- Technical indicators ---
 def ema(s, n):
@@ -301,7 +303,7 @@ class PaperLedger:
 
     def equity(self, ltps: dict[str, float]) -> float:
         unrealized = sum(
-            (ltps.get(p["security_id"], p["entry"]) - p["entry"]) * p["qty"]
+            (ltps.get(p["instrument_key"], p["entry"]) - p["entry"]) * p["qty"]
             for p in self.positions.values()
         )
         return self.cash + unrealized
@@ -401,25 +403,25 @@ def main():
     log.info(f"  Poll interval  : {POLL_SECONDS}s")
     log.info("=" * 60)
 
-    print("@@DHAN_OUTPUT " + json.dumps({"status": "running"}))
+    print("@@STRATEGY_OUTPUT " + json.dumps({"status": "running"}))
 
-    load_scrip_master()
+    load_instrument_master()
 
     # Resolve all security ids upfront
     sym_to_id: dict[str, str] = {}
     for sym in SYMBOLS:
-        sid = resolve_id(sym)
+        sid = resolve_instrument_key(sym)
         if sid:
             sym_to_id[sym] = sid
         else:
             log.warning(f"Could not resolve security id for {sym} — skipping")
     if not sym_to_id:
-        log.error("No symbols resolved. Check scrip master or symbol names.")
-        print("@@DHAN_OUTPUT " + json.dumps({"status": "failed"}))
+        log.error("No symbols resolved. Check Upstox NSE instrument master and symbol names.")
+        print("@@UPSTOX_OUTPUT " + json.dumps({"status": "failed"}))
         return
 
     ledger = PaperLedger()
-    id_to_sym = {v: k for k, v in sym_to_id.items()}
+    key_to_sym = {v: k for k, v in sym_to_id.items()}
 
     while not STOP:
         now = now_ist()
@@ -428,8 +430,8 @@ def main():
         if now.hour > 15 or (now.hour == 15 and now.minute >= 30):
             log.info("15:30 IST — market closed. Shutting down.")
             # Force-close all open positions at last known price
-            all_ids = list(sym_to_id.values())
-            ltps = fetch_ltp(all_ids)
+            all_keys = list(sym_to_id.values())
+            ltps = fetch_ltp(all_keys)
             for sym, pos in list(ledger.positions.items()):
                 ltp = ltps.get(sym_to_id[sym])
                 if ltp:
@@ -445,8 +447,8 @@ def main():
 
         # --- Fetch LTPs for all symbols ---
         all_ids = list(sym_to_id.values())
-        ltps_by_id  = fetch_ltp(all_ids)
-        ltps_by_sym = {id_to_sym[k]: v for k, v in ltps_by_id.items() if k in id_to_sym}
+        ltps_by_key  = fetch_ltp(all_keys)
+        ltps_by_sym = {key_to_sym[k]: v for k, v in ltps_by_key.items() if k in key_to_sym}
 
         # --- Update exits for open positions ---
         ledger.update_exits(ltps_by_sym)
