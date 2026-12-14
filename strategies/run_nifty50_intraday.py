@@ -8,7 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.blocking import BlockingScheduler
-from nifty50_intraday_dhan_paper import main as run_intraday
+from nifty50_intraday_upstox_paper import main as run_intraday
 
 STATE_DIR = Path(os.getenv("NIFTY50_STATE_DIR", "/home/container/data"))
 STATE_DIR.mkdir(parents=True, exist_ok=True)
