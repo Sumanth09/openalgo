@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bot-Hosting bootstrap for OpenAlgo.
+"""Bot-Hosting bootstrap for OpenAlgo.\nUpdated for automated deployment trigger.
 
 Creates a first-run .env from the project's sample, then pins the public host
 and platform-assigned HTTP port before handing control to app.py. Existing
