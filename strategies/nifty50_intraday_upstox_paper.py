@@ -626,6 +626,18 @@ def main():
             "errors": [],
         })
         published_trade_count = len(ledger.trade_log)
+        invested = sum(float(pos["entry"]) * int(pos["qty"]) for pos in ledger.positions.values())
+        log.info(
+            "PAPER SUMMARY equity=%.2f cash=%.2f invested=%.2f unrealized=%.2f realized=%.2f day_pnl=%.2f open=%d",
+            eq, ledger.cash, invested, unrealized_pnl, ledger.realized_pnl, day_pnl, len(ledger.positions),
+        )
+        for symbol, pos in ledger.positions.items():
+            ltp = ltps_by_sym.get(symbol, pos["entry"])
+            upnl = (ltp - pos["entry"]) * pos["qty"]
+            log.info(
+                "PAPER POSITION %s qty=%d entry=%.2f ltp=%.2f stop=%.2f target=%.2f unrealized=%+.2f strategy=%s",
+                symbol, pos["qty"], pos["entry"], ltp, pos["stop"], pos["target"], upnl, pos["strategy"],
+            )
         ledger.save()
 
         # --- Existing console outputs (unchanged) ---
