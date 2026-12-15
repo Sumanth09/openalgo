@@ -101,6 +101,6 @@ if intraday_script.is_file() and os.environ.get("UPSTOX_ACCESS_TOKEN", "").strip
 else:
     print("[Bot-Hosting] NIFTY50 intraday scheduler not launched: UPSTOX_ACCESS_TOKEN is not configured.", flush=True)
 
-# Strategy Dashboard telemetry endpoint is served by the main OpenAlgo process.
+# Strategy Dashboard reads atomic snapshots from data/strategy_telemetry; strategy publishers and OpenAlgo share this directory.
 print(f"[Bot-Hosting] Starting OpenAlgo on 0.0.0.0:{server_port} ({public_url})", flush=True)
 os.execv(sys.executable, [sys.executable, str(ROOT / "app.py")])
