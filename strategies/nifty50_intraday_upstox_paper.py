@@ -292,16 +292,82 @@ def evaluate(df: pd.DataFrame) -> dict | None:
         "atr":      round(a, 2),
     }
 
-# --- Paper ledger (in-memory, stateless per run) ---
+# --- Persistent paper ledger ---
+STATE_DIR = Path(os.getenv("NIFTY50_STATE_DIR", str(Path(__file__).resolve().parents[1] / "data")))
+STATE_FILE = STATE_DIR / "nifty50_intraday_paper_state.json"
+
+
 class PaperLedger:
     def __init__(self):
-        self.cash          = STARTING_CAPITAL
-        self.equity_peak   = STARTING_CAPITAL
-        self.realized_pnl  = 0.0
-        self.day_start_eq  = STARTING_CAPITAL
-        self.positions: dict[str, dict] = {}   # symbol -> position dict
+        self.cash = STARTING_CAPITAL
+        self.equity_peak = STARTING_CAPITAL
+        self.realized_pnl = 0.0
+        self.day_start_eq = STARTING_CAPITAL
+        self.positions: dict[str, dict] = {}
         self.trade_log: list[dict] = []
         self.bars_held: dict[str, int] = {}
+        self.session_date = now_ist().date().isoformat()
+        self.load()
+
+    def load(self):
+        """Restore the paper book after a host restart; never read broker holdings."""
+        try:
+            if not STATE_FILE.is_file():
+                return
+            saved = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            self.cash = float(saved.get("cash", STARTING_CAPITAL))
+            self.equity_peak = float(saved.get("equity_peak", self.cash))
+            self.realized_pnl = float(saved.get("realized_pnl", 0.0))
+            self.positions = {
+                str(symbol): dict(position)
+                for symbol, position in (saved.get("positions") or {}).items()
+                if isinstance(position, dict)
+            }
+            self.trade_log = list(saved.get("trade_log") or [])[-1000:]
+            self.bars_held = {
+                str(symbol): int(value)
+                for symbol, value in (saved.get("bars_held") or {}).items()
+            }
+            saved_date = str(saved.get("session_date") or "")
+            if saved_date == self.session_date:
+                self.day_start_eq = float(saved.get("day_start_eq", self.cash))
+            else:
+                # New trading day: preserve cash/positions/history but reset the
+                # daily-loss baseline to the restored book's entry-marked equity.
+                self.day_start_eq = self.cash + sum(
+                    float(position.get("entry", 0)) * int(position.get("qty", 0))
+                    for position in self.positions.values()
+                )
+            log.info(
+                "Restored paper ledger: cash=%.2f positions=%d completed_trades=%d",
+                self.cash, len(self.positions), len(self.trade_log),
+            )
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            log.exception("Could not restore paper ledger; starting with a clean paper book.")
+
+    def save(self):
+        """Atomically persist paper-only state; no broker order or account data."""
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            temporary = STATE_FILE.with_name(f".{STATE_FILE.name}.{os.getpid()}.tmp")
+            payload = {
+                "session_date": self.session_date,
+                "cash": self.cash,
+                "equity_peak": self.equity_peak,
+                "realized_pnl": self.realized_pnl,
+                "day_start_eq": self.day_start_eq,
+                "positions": self.positions,
+                "trade_log": self.trade_log[-1000:],
+                "bars_held": self.bars_held,
+            }
+            with temporary.open("w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, STATE_FILE)
+        except (OSError, TypeError, ValueError):
+            log.exception("Could not persist paper ledger.")
+
 
     def equity(self, ltps: dict[str, float]) -> float:
         unrealized = sum(
@@ -351,6 +417,7 @@ class PaperLedger:
             "bars":     0,
         }
         self.bars_held[symbol] = 0
+        self.save()
         log.info(f"[PAPER BUY]  {symbol} qty={qty} @ {price:.2f}  stop={sig['stop']}  target={sig['target']}  ({sig['strategy']} score={sig['score']})")
 
     def close_position(self, symbol: str, ltp: float, reason: str):
@@ -375,6 +442,7 @@ class PaperLedger:
             "score":    pos["score"],
         }
         self.trade_log.append(row)
+        self.save()
         log.info(f"[PAPER SELL] {symbol} qty={pos['qty']} @ {exit_price:.2f}  pnl={pnl:+.2f}  reason={reason}")
 
     def update_exits(self, ltps_by_symbol: dict[str, float]):
@@ -449,6 +517,7 @@ def main():
                 }
                 for t in ledger.trade_log
             ]
+            ledger.save()
             publish_snapshot({
                 "strategy_id": "nifty50-intraday-upstox-paper",
                 "strategy_name": STRATEGY_NAME, "broker": "Upstox",
@@ -554,6 +623,7 @@ def main():
             "errors": [],
         })
         published_trade_count = len(ledger.trade_log)
+        ledger.save()
 
         # --- Existing console outputs (unchanged) ---
         print("@@STRATEGY_OUTPUT " + json.dumps({
@@ -570,6 +640,7 @@ def main():
 
         time.sleep(POLL_SECONDS)
 
+    ledger.save()
     log.info("Strategy stopped.")
     print("@@STRATEGY_OUTPUT " + json.dumps({"status": "stopped"}))
 
