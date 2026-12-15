@@ -6,6 +6,7 @@ Supports: Windows, Linux, macOS
 Note: Each strategy runs in a separate process for complete isolation
 """
 
+import csv
 import functools
 import json
 import logging
@@ -3163,6 +3164,88 @@ def api_strategy_events():
 def _streams_should_stop() -> bool:
     """Whether live status streams should end: shutdown has begun."""
     return _SHUTTING_DOWN.is_set() or stream_registry.should_stop()
+
+
+
+@python_strategy_bp.route("/api/telemetry/openalgo-paper")
+@check_session_validity
+def api_get_openalgo_paper_telemetry():
+    """Read-only snapshot of the hosted Upstox paper ledger for the Strategy Dashboard."""
+    state_path = Path(os.getenv(
+        "OPENALGO_PAPER_STATE_PATH",
+        "/home/container/data/kitebot_openalgo/paper_state.json",
+    ))
+    trades_path = Path(os.getenv(
+        "OPENALGO_PAPER_TRADES_PATH",
+        "/home/container/data/kitebot_openalgo/paper_trades.csv",
+    ))
+    if not state_path.is_file():
+        return jsonify({"available": False, "message": "Paper state file not found"}), 200
+
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        raw_positions = state.get("positions") or {}
+        positions = []
+        for symbol, item in raw_positions.items():
+            if not isinstance(item, dict):
+                continue
+            positions.append({
+                "symbol": str(symbol),
+                "side": "BUY",
+                "quantity": item.get("qty"),
+                "entry_price": item.get("entry"),
+                "stop_loss": item.get("stop"),
+                "target": item.get("target"),
+                "bars": item.get("bars"),
+                "strategy": item.get("strategy"),
+            })
+
+        trades = []
+        realized_pnl = 0.0
+        if trades_path.is_file():
+            with trades_path.open("r", encoding="utf-8-sig", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    try:
+                        pnl = float(row.get("pnl") or 0)
+                    except (TypeError, ValueError):
+                        pnl = 0.0
+                    realized_pnl += pnl
+                    trades.append({
+                        "timestamp": row.get("timestamp"),
+                        "symbol": row.get("symbol"),
+                        "action": row.get("action"),
+                        "quantity": row.get("qty"),
+                        "entry_price": row.get("entry_price"),
+                        "exit_price": row.get("exit_price"),
+                        "pnl": pnl,
+                        "exit_reason": row.get("exit_reason"),
+                        "strategy": row.get("strategy"),
+                    })
+
+        return jsonify({
+            "available": True,
+            "strategy_id": "openalgo_upstox_paper",
+            "strategy_name": "OpenAlgo Upstox Paper Strategy",
+            "broker": "Upstox",
+            "mode": "PAPER",
+            "status": "running",
+            "updated_at": datetime.fromtimestamp(
+                state_path.stat().st_mtime, tz=IST
+            ).isoformat(),
+            "positions": positions,
+            "trades": trades[-100:],
+            "metrics": {
+                "realized_pnl": round(realized_pnl, 2),
+                "starting_equity": state.get("day_start_equity"),
+                "unrealized_pnl": None,
+                "equity": None,
+                "cash": None,
+                "day_pnl": None,
+            },
+        })
+    except (OSError, json.JSONDecodeError, TypeError, AttributeError) as exc:
+        logger.exception("Unable to read OpenAlgo paper telemetry")
+        return jsonify({"available": False, "message": "Unable to read paper ledger"}), 200
 
 
 @python_strategy_bp.route("/api/strategy/<strategy_id>")
