@@ -36,6 +36,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from dashboard_publisher import publish_snapshot
+
 TZ = ZoneInfo("Asia/Kolkata")
 HOST = os.getenv("OPENALGO_HOST", "").strip().rstrip("/")
 if not HOST:
@@ -550,6 +552,7 @@ def main():
         raise RuntimeError("OPENALGO_API_KEY is missing from the hosted strategy environment.")
     assert_analyzer_mode()
     state = load_state()
+    previous_target = list(state.get("target_symbols") or [])
 
     universe = get_universe()
     log(f"Loaded NIFTY 500 universe: {len(universe)} symbols.")
@@ -583,6 +586,49 @@ def main():
         log(f"PENDING ORDERS: {len(pending)}")
 
     log("RUN COMPLETE — no live orders are possible while Analyzer Mode is enabled; order flag is currently " + ("ON" if EXECUTE_ORDERS else "OFF"))
+
+    # Read-only recommendation snapshot. This strategy is dry-run by default;
+    # it does not maintain a paper P&L ledger or claim simulated fills.
+    ranking_by_symbol = {str(row["symbol"]): row for row in rankings.to_dict("records")}
+    snapshot_signals = []
+    for symbol in target:
+        row = ranking_by_symbol.get(symbol, {})
+        snapshot_signals.append({
+            "symbol": symbol, "signal": "BUY",
+            "ltp": row.get("close"), "price": row.get("close"),
+            "reason": "MOM60/volatility rank; above EMA50; positive MOM20; target basket",
+            "score": row.get("score"), "timestamp": str(asof),
+            "industry": row.get("industry"),
+            "mom20_pct": row.get("mom20_pct"),
+            "mom60_pct": row.get("mom60_pct"),
+        })
+    for symbol in sorted(set(previous_target) - set(target)):
+        row = ranking_by_symbol.get(symbol, {})
+        snapshot_signals.append({
+            "symbol": symbol, "signal": "SELL",
+            "ltp": row.get("close"), "price": row.get("close"),
+            "reason": "Removed from target basket at rebalance",
+            "timestamp": str(asof), "industry": row.get("industry"),
+        })
+    snapshot_time = datetime.now(TZ).isoformat()
+    publish_snapshot({
+        "strategy_id": "nifty500-swing-recommendations",
+        "strategy_name": "NIFTY 500 Swing Signal Engine",
+        "broker": "Upstox via OpenAlgo", "market": "NSE",
+        "mode": "recommendation-only",
+        "status": "recommendation-only",
+        "updated_at": snapshot_time, "last_scan_at": snapshot_time,
+        "signals": snapshot_signals, "positions": [], "trades": [],
+        "metrics": {
+            "eligible_stocks": int(len(rankings)),
+            "recommended_stocks": int(len(target)),
+            "rebalance_due": bool(rebalance_due),
+            "asof": str(asof),
+            "history_coverage": int(len(frames)),
+            "order_submission_enabled": bool(EXECUTE_ORDERS),
+        },
+        "errors": [{"symbol": k, "error": v} for k, v in list(errors.items())[:20]],
+    })
 
 
 if __name__ == "__main__":
