@@ -57,6 +57,43 @@ try:
 except OSError:
     pass
 
+# Load saved OpenAlgo settings and the current Upstox session before launching
+# child strategies. Credentials stay in process memory and are never logged.
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(env_path, override=False)
+    sys.path.insert(0, str(ROOT))
+    os.environ["PYTHONPATH"] = str(ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")
+    os.chdir(ROOT)
+    from database.auth_db import Auth, db_session, get_api_key_for_tradingview, get_auth_token
+    from utils.broker_keys import token_still_current
+
+    upstox_users = [
+        row.name
+        for row in Auth.query.filter_by(broker="upstox", is_revoked=False).all()
+        if row.name
+    ]
+    db_session.remove()
+    for username in upstox_users:
+        try:
+            if not token_still_current(username, "upstox"):
+                continue
+            token_result = get_auth_token(username)
+            access_token = token_result[0] if isinstance(token_result, tuple) else token_result
+            api_key = get_api_key_for_tradingview(username)
+            if access_token and not os.environ.get("UPSTOX_ACCESS_TOKEN", "").strip():
+                os.environ["UPSTOX_ACCESS_TOKEN"] = access_token
+            if api_key and not os.environ.get("OPENALGO_API_KEY", "").strip():
+                os.environ["OPENALGO_API_KEY"] = api_key
+            if access_token:
+                break
+        except Exception as exc:
+            print(f"[Bot-Hosting] Could not resolve saved Upstox session: {type(exc).__name__}", flush=True)
+    db_session.remove()
+except Exception as exc:
+    print(f"[Bot-Hosting] Saved broker session unavailable to strategy launchers: {type(exc).__name__}", flush=True)
+
 # Launch the NIFTY500 strategy scheduler as a separate process. It remains
 # dry-run by default and will refuse to operate unless OpenAlgo Analyzer Mode
 # is explicitly confirmed by the strategy's read-only safety check.
@@ -70,7 +107,7 @@ if strategy_script.is_file() and os.environ.get("OPENALGO_API_KEY", "").strip():
     log_handle = (ROOT / "data" / "nifty500_scheduler_stdout.log").open("a", encoding="utf-8")
     subprocess.Popen(
         [sys.executable, str(strategy_script)],
-        cwd=str(strategy_dir),
+        cwd=str(ROOT),
         env=os.environ.copy(),
         stdin=subprocess.DEVNULL,
         stdout=log_handle,
@@ -90,7 +127,7 @@ if intraday_script.is_file() and os.environ.get("UPSTOX_ACCESS_TOKEN", "").strip
     intraday_log = (ROOT / "data" / "nifty50_intraday_stdout.log").open("a", encoding="utf-8")
     subprocess.Popen(
         [sys.executable, str(intraday_script)],
-        cwd=str(strategy_dir),
+        cwd=str(ROOT),
         env=os.environ.copy(),
         stdin=subprocess.DEVNULL,
         stdout=intraday_log,
