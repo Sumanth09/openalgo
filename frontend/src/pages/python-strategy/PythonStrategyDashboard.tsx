@@ -155,6 +155,10 @@ export default function PythonStrategyDashboard() {
   }, [loadTelemetry])
   useEffect(() => { if (id) void loadSelectedStrategy(id) }, [id, loadSelectedStrategy])
   const signals = useMemo(() => parseSignals(log?.content || ''), [log])
+  const todaySignals = useMemo(() => {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+    return signals.filter(signal => !signal.timestamp || signal.timestamp.startsWith(today))
+  }, [signals])
   const paperSummary = useMemo(() => parsePaperSummary(log?.content || ''), [log])
   const paperPositions = useMemo(() => parsePaperPositions(log?.content || ''), [log])
   const config = useMemo(() => configLines(code?.content || ''), [code])
@@ -222,8 +226,8 @@ export default function PythonStrategyDashboard() {
           <Card><CardHeader className="pb-2"><CardDescription>Last started</CardDescription><CardTitle className="text-base">{current.last_started ? new Date(current.last_started).toLocaleString('en-IN') : 'Never'}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">Last stopped: {current.last_stopped ? new Date(current.last_stopped).toLocaleString('en-IN') : '—'}</CardContent></Card>
           <Card><CardHeader className="pb-2"><CardDescription>Latest run</CardDescription><CardTitle className="text-base">{(log?.content || '').includes('RUN COMPLETE') ? 'Completed' : log ? 'Log available' : 'No run log'}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">{log?.last_updated ? new Date(log.last_updated).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'No timestamp'}</CardContent></Card>
         </div>
-        <Card><CardHeader><CardTitle className="flex items-center gap-2"><Activity className="h-5 w-5" />Signals & recommendations</CardTitle><CardDescription>Parsed from the selected strategy's run output. Missing values are not guessed.</CardDescription></CardHeader><CardContent>
-          {signals.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Time</th><th className="py-2">Symbol</th><th className="py-2">Signal group</th><th className="py-2">Details</th></tr></thead><tbody>{signals.map((s,i)=><tr key={s.kind+s.symbol+i} className="border-b last:border-0"><td className="py-2 whitespace-nowrap">{s.timestamp || '—'}</td><td className="py-2 font-semibold">{s.symbol}</td><td className="py-2"><Badge variant="outline">{s.kind}</Badge></td><td className="py-2 text-muted-foreground">{s.detail}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No structured signals found in this log. Raw output is shown below. Entry, stop-loss, target and quantity appear here only when the strategy publishes them.</p>}
+        <Card><CardHeader><CardTitle className="flex items-center gap-2"><Activity className="h-5 w-5" />Today's BUY / SELL activity</CardTitle><CardDescription>Filtered to today's IST date from the selected strategy's run log. Missing values are not guessed.</CardDescription></CardHeader><CardContent>
+          {todaySignals.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Time</th><th className="py-2">Symbol</th><th className="py-2">Signal group</th><th className="py-2">Details</th></tr></thead><tbody>{todaySignals.map((s,i)=><tr key={s.kind+s.symbol+i} className="border-b last:border-0"><td className="py-2 whitespace-nowrap">{s.timestamp || '—'}</td><td className="py-2 font-semibold">{s.symbol}</td><td className="py-2"><Badge variant="outline">{s.kind}</Badge></td><td className="py-2 text-muted-foreground">{s.detail}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No BUY / SELL activity found for today in this log. Raw output is shown below. Entry, stop-loss, target and quantity appear here only when the strategy publishes them.</p>}
         </CardContent></Card>
         {paperSummary && <Card>
           <CardHeader><CardTitle>Paper ledger snapshot from run log</CardTitle><CardDescription>Latest PAPER SUMMARY line from this strategy's selected log. This is log-derived, not a live telemetry snapshot.</CardDescription></CardHeader>
