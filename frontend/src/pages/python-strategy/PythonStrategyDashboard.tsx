@@ -10,53 +10,52 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 
-type Signal = { symbol: string; kind: string; detail: string }
-type PaperSummary = { equity: number; cash: number; invested: number; unrealized: number; realized: number; open: number }
+type Signal = { symbol: string; kind: string; detail: string; timestamp?: string }
+type PaperSummary = { equity: number; cash: number; invested: number; unrealized: number; realized: number; dayPnl: number | null; open: number }
+type PaperPosition = { symbol: string; qty: number; entry: number; ltp: number; stop: number; target: number; unrealized: number; strategy: string }
 function parseSignals(log: string): Signal[] {
   const out: Signal[] = []
-  let section = ''
   for (const raw of log.split(/\r?\n/)) {
     const line = raw.trim()
-    // OpenAlgo/Upstox paper-ledger format.
-    const buy = line.match(/PAPER BUY\\s+([A-Z0-9&._-]+)\\s+qty=(\\d+)\\s+entry=([\\d.]+)(?:\\s+stop=([\\d.]+))?(?:\\s+target=([\\d.]+))?(.*)/i)
+    const timestamp = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:,\d+)?\s+IST)/)?.[1]
+    const bracketBuy = line.match(/\[PAPER BUY\]\s+([A-Z0-9&._-]+)\s+qty=(\d+)\s+@\s*([\d,.]+)(?:\s+stop=([\d,.]+))?(?:\s+target=([\d,.]+))?(?:\s+\((.*?)\))?/i)
+    const plainBuy = line.match(/PAPER BUY\s+([A-Z0-9&._-]+)\s+qty=(\d+)\s+entry=([\d,.]+)(?:\s+stop=([\d,.]+))?(?:\s+target=([\d,.]+))?(.*)/i)
+    const buy = bracketBuy || plainBuy
     if (buy) {
       const [, symbol, qty, entry, stop, target, tail] = buy
-      out.push({ symbol: symbol.toUpperCase(), kind: 'BUY', detail: [
-        `Qty ${qty}`, `Entry ₹${entry}`, stop ? `Stop ₹${stop}` : '', target ? `Target ₹${target}` : '', tail?.trim()
+      out.push({ symbol: symbol.toUpperCase(), kind: 'BUY', timestamp, detail: [
+        'Qty ' + qty, 'Entry ₹' + entry, stop ? 'Stop ₹' + stop : '', target ? 'Target ₹' + target : '', tail?.trim() || ''
       ].filter(Boolean).join(' · ') })
       continue
     }
-    const sell = line.match(/PAPER EXIT\\s+([A-Z0-9&._-]+)\\s+qty=(\\d+)(?:\\s+exit=([\\d.]+))?(?:\\s+pnl=([+-]?[\\d.]+))?(?:\\s+reason=([A-Z0-9_ -]+))?/i)
+    const bracketSell = line.match(/\[PAPER SELL\]\s+([A-Z0-9&._-]+)\s+qty=(\d+)\s+@\s*([\d,.]+)\s+pnl=([+-]?[\d,.]+)\s+reason=([A-Z0-9_ -]+)/i)
+    const legacySell = line.match(/PAPER EXIT\s+([A-Z0-9&._-]+)\s+qty=(\d+)(?:\s+exit=([\d,.]+))?(?:\s+pnl=([+-]?[\d,.]+))?(?:\s+reason=([A-Z0-9_ -]+))?/i)
+    const sell = bracketSell || legacySell
     if (sell) {
       const [, symbol, qty, exit, pnl, reason] = sell
-      out.push({ symbol: symbol.toUpperCase(), kind: 'SELL', detail: [
-        `Qty ${qty}`, exit ? `Exit ₹${exit}` : '', pnl ? `P&L ₹${pnl}` : '', reason?.trim() || ''
+      out.push({ symbol: symbol.toUpperCase(), kind: 'SELL', timestamp, detail: [
+        'Qty ' + qty, exit ? 'Exit ₹' + exit : '', pnl ? 'P&L ₹' + pnl : '', reason?.trim() || ''
       ].filter(Boolean).join(' · ') })
-      continue
     }
-    if (line.includes('TOP 10 RANKED')) { section = 'Ranked'; continue }
-    if (line.startsWith('TARGET=')) section = 'Selected'
-    if (line.startsWith('WOULD CONSIDER BUY:')) section = 'Consider buy'
-    if (line.startsWith('WOULD EXIT:')) section = 'Would exit'
-    if (['TARGET=', 'WOULD CONSIDER BUY:', 'WOULD EXIT:'].some(x => line.startsWith(x))) {
-      const values = line.slice(line.indexOf(':') + 1).replace(/[=\\[\\]'"]/g, '').split(',').map(x => x.trim()).filter(Boolean)
-      values.forEach(symbol => out.push({ symbol, kind: section, detail: 'Dry-run recommendation from strategy log' }))
-      continue
-    }
-    if (section === 'Ranked' && line.includes('|') && line.includes('score=')) {
-      const p = line.split('|').map(x => x.trim())
-      out.push({ symbol: p[0], kind: section, detail: p.slice(1).join(' · ') })
-    }
-    if (line.startsWith('RUN COMPLETE')) section = ''
   }
   return out
 }
 function parsePaperSummary(log: string): PaperSummary | null {
-  const matches = [...log.matchAll(/PAPER SUMMARY\\s+equity=₹?([+-]?[\\d,.]+)\\s+cash=₹?([+-]?[\\d,.]+)\\s+invested=₹?([+-]?[\\d,.]+)\\s+unrealized=₹?([+-]?[\\d,.]+)\\s+realized=₹?([+-]?[\\d,.]+)\\s+open=(\\d+)/gi)]
+  const matches = [...log.matchAll(/PAPER SUMMARY\s+equity=₹?([+-]?[\d,.]+)\s+cash=₹?([+-]?[\d,.]+)\s+invested=₹?([+-]?[\d,.]+)\s+unrealized=₹?([+-]?[\d,.]+)\s+realized=₹?([+-]?[\d,.]+)(?:\s+day_pnl=₹?([+-]?[\d,.]+))?\s+open=(\d+)/gi)]
   const m = matches[matches.length - 1]
   if (!m) return null
   const n = (v: string) => Number(v.replace(/,/g, ''))
-  return { equity: n(m[1]), cash: n(m[2]), invested: n(m[3]), unrealized: n(m[4]), realized: n(m[5]), open: n(m[6]) }
+  return { equity: n(m[1]), cash: n(m[2]), invested: n(m[3]), unrealized: n(m[4]), realized: n(m[5]), dayPnl: m[6] ? n(m[6]) : null, open: n(m[7]) }
+}
+function parsePaperPositions(log: string): PaperPosition[] {
+  const latest = new Map<string, PaperPosition>()
+  for (const raw of log.split(/\r?\n/)) {
+    const m = raw.match(/PAPER POSITION\s+([A-Z0-9&._-]+)\s+qty=(\d+)\s+entry=([\d,.]+)\s+ltp=([\d,.]+)\s+stop=([\d,.]+)\s+target=([\d,.]+)\s+unrealized=([+-]?[\d,.]+)\s+strategy=(\S+)/i)
+    if (!m) continue
+    const n = (v: string) => Number(v.replace(/,/g, ''))
+    latest.set(m[1].toUpperCase(), { symbol: m[1].toUpperCase(), qty: n(m[2]), entry: n(m[3]), ltp: n(m[4]), stop: n(m[5]), target: n(m[6]), unrealized: n(m[7]), strategy: m[8] })
+  }
+  return [...latest.values()]
 }
 function configLines(source: string): string[] {
   return source.split(/\r?\n/).filter(x => /^(?:[A-Z][A-Z0-9_]*(?:RISK|CAPITAL|POSITION|STOP|TARGET|HOLD|REBALANCE|UNIVERSE|SYMBOL|EXECUTE|ANALYZE|ORDER|MAX|EMA|MOMENTUM|ATR)[A-Z0-9_]*\s*=)/i.test(x.trim())).slice(0, 40)
@@ -154,6 +153,7 @@ export default function PythonStrategyDashboard() {
   useEffect(() => { if (id) void loadSelectedStrategy(id) }, [id, loadSelectedStrategy])
   const signals = useMemo(() => parseSignals(log?.content || ''), [log])
   const paperSummary = useMemo(() => parsePaperSummary(log?.content || ''), [log])
+  const paperPositions = useMemo(() => parsePaperPositions(log?.content || ''), [log])
   const config = useMemo(() => configLines(code?.content || ''), [code])
   const executionOff = /EXECUTE_ORDERS\s*=\s*False|NIFTY500_ENABLE_ANALYZE_ORDERS\s*=\s*["']?NO/i.test(code?.content || '')
   const changeLog = async (name: string) => {
@@ -227,9 +227,13 @@ export default function PythonStrategyDashboard() {
           <CardContent className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
             {([
               ['Equity', paperSummary.equity], ['Cash', paperSummary.cash], ['Invested', paperSummary.invested],
-              ['Unrealised P&L', paperSummary.unrealized], ['Realised P&L', paperSummary.realized], ['Open positions', paperSummary.open],
-            ] as const).map(([label, value]) => <div key={label} className="rounded-md border p-3"><div className="text-xs text-muted-foreground">{label}</div><div className="mt-1 text-lg font-semibold">{label === 'Open positions' ? value : `₹${formatMetric(value)}`}</div></div>)}
+              ['Unrealised P&L', paperSummary.unrealized], ['Realised P&L', paperSummary.realized], ['Day P&L', paperSummary.dayPnl], ['Open positions', paperSummary.open],
+            ] as const).map(([label, value]) => <div key={label} className="rounded-md border p-3"><div className="text-xs text-muted-foreground">{label}</div><div className="mt-1 text-lg font-semibold">{value == null ? '—' : label === 'Open positions' ? value : `₹${formatMetric(value)}`}</div></div>)}
           </CardContent>
+        </Card>}
+        {paperPositions.length > 0 && <Card>
+          <CardHeader><CardTitle>Open paper positions from run log</CardTitle><CardDescription>Latest position snapshots emitted by the paper strategy. Values are from its run log, not broker holdings.</CardDescription></CardHeader>
+          <CardContent><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Qty</th><th className="py-2">Entry</th><th className="py-2">LTP</th><th className="py-2">Stop</th><th className="py-2">Target</th><th className="py-2">Unrealised P&amp;L</th><th className="py-2">Setup</th></tr></thead><tbody>{paperPositions.map(p=><tr key={p.symbol} className="border-b last:border-0"><td className="py-2 font-semibold">{p.symbol}</td><td className="py-2">{p.qty}</td><td className="py-2">₹{formatMetric(p.entry)}</td><td className="py-2">₹{formatMetric(p.ltp)}</td><td className="py-2">₹{formatMetric(p.stop)}</td><td className="py-2">₹{formatMetric(p.target)}</td><td className="py-2">{'₹' + formatMetric(p.unrealized)}</td><td className="py-2">{p.strategy}</td></tr>)}</tbody></table></div></CardContent>
         </Card>}
         <div className="grid gap-4 xl:grid-cols-2">
           <Card><CardHeader><CardTitle>Strategy configuration</CardTitle><CardDescription>{code?.file_name || current.file_name} · {code?.line_count || 0} lines</CardDescription></CardHeader><CardContent>
