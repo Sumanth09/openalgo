@@ -118,11 +118,48 @@ export default function PythonStrategyDashboard() {
       const overlap = [...selectedTokens].filter(token => candidateTokens.has(token)).length
       return { row, overlap }
     }).sort((a, b) => b.overlap - a.overlap)
-    return ranked.length && ranked[0].overlap >= 2 &&
+    const matched = ranked.length && ranked[0].overlap >= 2 &&
       (ranked.length === 1 || ranked[0].overlap > ranked[1].overlap)
       ? ranked[0].row
       : null
-  }, [telemetry, current, id])
+    if (matched) return matched
+
+    // Fallback for paper strategies whose runner and web app do not share the
+    // telemetry directory: derive a strictly strategy-scoped snapshot from the
+    // selected strategy's own OpenAlgo run log.
+    const logText = log?.content || ''
+    const summary = parsePaperSummary(logText)
+    const positions = parsePaperPositions(logText)
+    const logSignals = parseSignals(logText)
+    if (!summary && positions.length === 0 && logSignals.length === 0) return null
+    return {
+      strategy_id: id,
+      strategy_file: current.file_name,
+      strategy_name: current.name,
+      mode: 'paper · run-log fallback',
+      status: current.status,
+      updated_at: log?.last_updated || '',
+      signals: logSignals.map(signal => ({
+        symbol: signal.symbol, signal: signal.kind, reason: signal.detail,
+        timestamp: signal.timestamp || '',
+      })),
+      positions: positions.map(position => ({
+        symbol: position.symbol, side: 'LONG', quantity: position.qty,
+        entry_price: position.entry, ltp: position.ltp,
+        stop_loss: position.stop, target_price: position.target,
+        unrealized_pnl: position.unrealized,
+      })),
+      // The log's SELL lines are surfaced as SELL signals. Do not manufacture
+      // completed-trade entry prices or other fields absent from the log.
+      trades: [],
+      metrics: summary ? {
+        equity: summary.equity, cash: summary.cash, invested: summary.invested,
+        unrealized_pnl: summary.unrealized, realized_pnl: summary.realized,
+        day_pnl: summary.dayPnl, open_positions: summary.open,
+      } : {},
+      errors: [],
+    }
+  }, [telemetry, current, id, log])
   const load = useCallback(async (chosen?: string) => {
     setBusy(true); setError('')
     try {
@@ -154,6 +191,15 @@ export default function PythonStrategyDashboard() {
     return () => window.clearInterval(timer)
   }, [loadTelemetry])
   useEffect(() => { if (id) void loadSelectedStrategy(id) }, [id, loadSelectedStrategy])
+  // Refresh the selected strategy's own log as well as the telemetry endpoint.
+  // This keeps the paper-ledger fallback current even when runner storage is isolated.
+  useEffect(() => {
+    if (!id || !logName) return
+    const timer = window.setInterval(() => {
+      void pythonStrategyApi.getLogContent(id, logName).then(setLog).catch(() => undefined)
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [id, logName])
   const signals = useMemo(() => parseSignals(log?.content || ''), [log])
   const todaySignals = useMemo(() => {
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
@@ -183,8 +229,8 @@ export default function PythonStrategyDashboard() {
         <CardDescription>Read-only signals, positions, trades and metrics published by hosted strategies. Refreshes every 5 seconds.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {telemetry.length === 0 ? <p className="text-sm text-muted-foreground">No strategy snapshots received yet. The strategy must publish telemetry to shared Bot-Hosting storage.</p> : <>
-          {selectedTelemetry ? <div className="flex flex-wrap items-center gap-3">
+        {selectedTelemetry ? <>
+          <div className="flex flex-wrap items-center gap-3">
             <span className="text-sm font-medium">{current?.name || selectedTelemetry.strategy_name || selectedTelemetry.strategy_id}</span>
             <Badge variant="secondary">{selectedTelemetry.mode || '—'}</Badge>
             <Badge variant="outline">{selectedTelemetry?.status || '—'}</Badge>
@@ -213,8 +259,8 @@ export default function PythonStrategyDashboard() {
               {selectedTelemetry.trades?.length ? <div className="max-h-80 overflow-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Time</th><th className="py-2">Symbol</th><th className="py-2">Side</th><th className="py-2">Qty</th><th className="py-2">Entry</th><th className="py-2">Exit</th><th className="py-2">P&amp;L</th><th className="py-2">Reason</th></tr></thead><tbody>{selectedTelemetry.trades.slice().reverse().map((trade,i)=><tr key={String(trade.symbol)+String(trade.exit_time ?? trade.timestamp ?? trade.time)+i} className="border-b last:border-0"><td className="py-2 whitespace-nowrap">{formatMetric(trade.exit_time ?? trade.timestamp ?? trade.time)}</td><td className="py-2 font-semibold">{formatMetric(trade.symbol)}</td><td className="py-2">{formatMetric(trade.side)}</td><td className="py-2">{formatMetric(trade.quantity ?? trade.qty)}</td><td className="py-2">{formatMetric(trade.entry_price ?? trade.entry)}</td><td className="py-2">{formatMetric(trade.exit_price ?? trade.exit)}</td><td className="py-2">{formatMetric(trade.realized_pnl ?? trade.pnl)}</td><td className="py-2">{formatMetric(trade.exit_reason ?? trade.reason)}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No completed trades published.</p>}
             </div>
             {selectedTelemetry.errors?.length ? <div className="rounded border border-destructive/40 p-3 text-sm"><strong>Strategy-reported errors</strong><pre className="mt-2 whitespace-pre-wrap">{JSON.stringify(selectedTelemetry.errors, null, 2)}</pre></div> : null}
-          </>}
-        </>}
+          </>
+        : <p className="text-sm text-muted-foreground">{current ? 'No live snapshot or readable paper activity is available in this strategy\'s latest run log yet.' : 'Select a strategy to view its live signals, positions and trades.'}</p>}
       </CardContent>
     </Card>
 
