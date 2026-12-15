@@ -49,7 +49,10 @@ function parsePaperSummary(log: string): PaperSummary | null {
 }
 function parsePaperPositions(log: string): PaperPosition[] {
   const latest = new Map<string, PaperPosition>()
-  for (const raw of log.split(/\r?\n/)) {
+  const lastSummary = log.lastIndexOf('PAPER SUMMARY')
+  if (lastSummary < 0) return []
+  // Only use the position lines belonging to the latest ledger snapshot.
+  for (const raw of log.slice(lastSummary).split(/\r?\n/)) {
     const m = raw.match(/PAPER POSITION\s+([A-Z0-9&._-]+)\s+qty=(\d+)\s+entry=([\d,.]+)\s+ltp=([\d,.]+)\s+stop=([\d,.]+)\s+target=([\d,.]+)\s+unrealized=([+-]?[\d,.]+)\s+strategy=(\S+)/i)
     if (!m) continue
     const n = (v: string) => Number(v.replace(/,/g, ''))
@@ -220,7 +223,7 @@ export default function PythonStrategyDashboard() {
           <Card><CardHeader className="pb-2"><CardDescription>Latest run</CardDescription><CardTitle className="text-base">{(log?.content || '').includes('RUN COMPLETE') ? 'Completed' : log ? 'Log available' : 'No run log'}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">{log?.last_updated ? new Date(log.last_updated).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'No timestamp'}</CardContent></Card>
         </div>
         <Card><CardHeader><CardTitle className="flex items-center gap-2"><Activity className="h-5 w-5" />Signals & recommendations</CardTitle><CardDescription>Parsed from the selected strategy's run output. Missing values are not guessed.</CardDescription></CardHeader><CardContent>
-          {signals.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Signal group</th><th className="py-2">Details</th></tr></thead><tbody>{signals.map((s,i)=><tr key={s.kind+s.symbol+i} className="border-b last:border-0"><td className="py-2 font-semibold">{s.symbol}</td><td className="py-2"><Badge variant="outline">{s.kind}</Badge></td><td className="py-2 text-muted-foreground">{s.detail}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No structured signals found in this log. Raw output is shown below. Entry, stop-loss, target and quantity appear here only when the strategy publishes them.</p>}
+          {signals.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Time</th><th className="py-2">Symbol</th><th className="py-2">Signal group</th><th className="py-2">Details</th></tr></thead><tbody>{signals.map((s,i)=><tr key={s.kind+s.symbol+i} className="border-b last:border-0"><td className="py-2 whitespace-nowrap">{s.timestamp || '—'}</td><td className="py-2 font-semibold">{s.symbol}</td><td className="py-2"><Badge variant="outline">{s.kind}</Badge></td><td className="py-2 text-muted-foreground">{s.detail}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No structured signals found in this log. Raw output is shown below. Entry, stop-loss, target and quantity appear here only when the strategy publishes them.</p>}
         </CardContent></Card>
         {paperSummary && <Card>
           <CardHeader><CardTitle>Paper ledger snapshot from run log</CardTitle><CardDescription>Latest PAPER SUMMARY line from this strategy's selected log. This is log-derived, not a live telemetry snapshot.</CardDescription></CardHeader>
