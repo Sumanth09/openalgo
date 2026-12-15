@@ -231,7 +231,7 @@ export default function PythonStrategyDashboard() {
         </CardContent></Card>
         {paperSummary && <Card>
           <CardHeader><CardTitle>Paper ledger snapshot from run log</CardTitle><CardDescription>Latest PAPER SUMMARY line from this strategy's selected log. This is log-derived, not a live telemetry snapshot.</CardDescription></CardHeader>
-          <CardContent className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+          <CardContent className="grid gap-3 sm:grid-cols-2 xl:grid-cols-7">
             {([
               ['Equity', paperSummary.equity], ['Cash', paperSummary.cash], ['Invested', paperSummary.invested],
               ['Unrealised P&L', paperSummary.unrealized], ['Realised P&L', paperSummary.realized], ['Day P&L', paperSummary.dayPnl], ['Open positions', paperSummary.open],
