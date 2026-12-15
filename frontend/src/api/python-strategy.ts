@@ -10,26 +10,22 @@ import type {
 } from '@/types/python-strategy'
 import type { ApiResponse } from '@/types/trading'
 
-export type OpenAlgoPaperTelemetry = {
-  available: boolean
-  message?: string
-  strategy_id?: string
+export type StrategyTelemetrySnapshot = {
+  strategy_id: string
   strategy_name?: string
   broker?: string
+  market?: string
   mode?: string
   status?: string
   updated_at?: string
-  positions?: Array<Record<string, string | number | null>>
-  trades?: Array<Record<string, string | number | null>>
-  metrics?: {
-    realized_pnl?: number | null
-    starting_equity?: number | null
-    unrealized_pnl?: number | null
-    equity?: number | null
-    cash?: number | null
-    day_pnl?: number | null
-  }
+  last_scan_at?: string
+  signals?: Array<Record<string, string | number | boolean | null>>
+  positions?: Array<Record<string, string | number | boolean | null>>
+  trades?: Array<Record<string, string | number | boolean | null>>
+  metrics?: Record<string, string | number | boolean | null>
+  errors?: Array<Record<string, string | number | boolean | null>>
 }
+
 import { webClient } from './client'
 
 export const pythonStrategyApi = {
@@ -44,9 +40,9 @@ export const pythonStrategyApi = {
     return { exchanges: response.data.exchanges || [], default: response.data.default || '' }
   },
 
-  /** Read-only paper ledger telemetry for the hosted OpenAlgo strategy. */
-  getOpenAlgoPaperTelemetry: async (): Promise<OpenAlgoPaperTelemetry> => {
-    const response = await webClient.get<OpenAlgoPaperTelemetry>('/python/api/telemetry/openalgo-paper')
+  /** Read-only snapshots published by all hosted strategy processes. */
+  getStrategyTelemetry: async (): Promise<{ available: boolean; strategies: StrategyTelemetrySnapshot[] }> => {
+    const response = await webClient.get<{ available: boolean; strategies: StrategyTelemetrySnapshot[] }>('/python/api/telemetry/strategies')
     return response.data
   },
 
