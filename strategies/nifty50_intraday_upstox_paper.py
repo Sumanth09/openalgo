@@ -609,6 +609,7 @@ def main():
         snapshot_time = now_ist().isoformat()
         publish_snapshot({
             "strategy_id": "nifty50-intraday-upstox-paper",
+            "strategy_file": "nifty50_intraday_upstox_paper.py",
             "strategy_name": STRATEGY_NAME, "broker": "Upstox",
             "market": "NSE", "mode": "paper", "status": "running",
             "updated_at": snapshot_time, "last_scan_at": snapshot_time,
