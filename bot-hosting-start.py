@@ -102,7 +102,7 @@ strategy_script = strategy_dir / "run_nifty500_swing.py"
 if strategy_script.is_file() and os.environ.get("OPENALGO_API_KEY", "").strip():
     os.environ.setdefault("OPENALGO_HOST", public_url)
     os.environ.setdefault("NIFTY500_STATE_DIR", str(ROOT / "data"))
-    os.environ.setdefault("NIFTY500_ENABLE_ANALYZE_ORDERS", "NO")
+    os.environ["NIFTY500_ENABLE_ANALYZE_ORDERS"] = "NO"  # Hard-disable order submission for this paper/recommendation host.
     (ROOT / "data").mkdir(parents=True, exist_ok=True)
     log_handle = (ROOT / "data" / "nifty500_scheduler_stdout.log").open("a", encoding="utf-8")
     subprocess.Popen(
