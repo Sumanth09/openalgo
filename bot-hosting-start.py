@@ -139,6 +139,6 @@ else:
     print("[Bot-Hosting] NIFTY50 intraday scheduler not launched: UPSTOX_ACCESS_TOKEN is not configured.", flush=True)
 
 # Bot-Hosting startup restores saved Upstox credentials; paper ledger persists; telemetry follows the selected strategy.
-# Dashboard release marker: Upstox paper log parser, ledger snapshots and open positions (release 2026-12-15e).
+# Dashboard release marker: Today's IST paper trades, open-position snapshots and P&L parser (release 2026-12-15f).
 print(f"[Bot-Hosting] Starting OpenAlgo on 0.0.0.0:{server_port} ({public_url})", flush=True)
 os.execv(sys.executable, [sys.executable, str(ROOT / "app.py")])
