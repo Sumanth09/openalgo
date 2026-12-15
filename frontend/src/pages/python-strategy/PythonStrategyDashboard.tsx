@@ -3,6 +3,7 @@ import { Activity, ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import type { LogContent, LogFile, PythonStrategy, PythonStrategyContent } from '@/types/python-strategy'
+import type { OpenAlgoPaperTelemetry } from '@/api/python-strategy'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -44,6 +45,11 @@ export default function PythonStrategyDashboard() {
   const [log, setLog] = useState<LogContent | null>(null)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
+  const [paper, setPaper] = useState<OpenAlgoPaperTelemetry | null>(null)
+  const loadPaper = async () => {
+    try { setPaper(await pythonStrategyApi.getOpenAlgoPaperTelemetry()) }
+    catch { setPaper({ available: false, message: 'Paper ledger telemetry is unavailable.' }) }
+  }
   const current = strategies.find(s => s.id === id) || null
   const load = async (chosen?: string) => {
     setBusy(true); setError('')
@@ -61,7 +67,11 @@ export default function PythonStrategyDashboard() {
     } catch { setError('Could not load strategy details. Check that Python Strategies is available, then refresh.') }
     finally { setBusy(false) }
   }
-  useEffect(() => { void load('') }, [])
+  useEffect(() => { void load(''); void loadPaper() }, [])
+  useEffect(() => {
+    const timer = window.setInterval(() => { void loadPaper() }, 5000)
+    return () => window.clearInterval(timer)
+  }, [])
   useEffect(() => {
     if (!id) return
     let alive = true
@@ -89,6 +99,38 @@ export default function PythonStrategyDashboard() {
       <Button variant="outline" onClick={() => void load(id)} disabled={busy}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>
     </div>
     {error && <div role="alert" className="rounded border border-destructive/40 p-3 text-sm text-destructive">{error}</div>}
+
+    <Card>
+      <CardHeader>
+        <CardTitle>OpenAlgo Upstox Paper Strategy</CardTitle>
+        <CardDescription>Read-only live ledger snapshot · Refreshes every 5 seconds · No broker orders are placed from this dashboard.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {!paper?.available ? <p className="text-sm text-muted-foreground">{paper?.message || 'Waiting for paper ledger data.'}</p> : <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary">{paper.mode || 'PAPER'}</Badge>
+            <Badge variant="outline">{paper.broker || 'Upstox'}</Badge>
+            <span className="text-xs text-muted-foreground">Updated {paper.updated_at ? new Date(paper.updated_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <Card><CardHeader className="pb-2"><CardDescription>Open positions</CardDescription><CardTitle>{paper.positions?.length ?? 0}</CardTitle></CardHeader></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Completed trades</CardDescription><CardTitle>{paper.trades?.length ?? 0}</CardTitle></CardHeader></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Realised P&amp;L</CardDescription><CardTitle className={(paper.metrics?.realized_pnl ?? 0) >= 0 ? 'text-emerald-600' : 'text-destructive'}>₹{(paper.metrics?.realized_pnl ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</CardTitle></CardHeader></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Starting equity</CardDescription><CardTitle>{paper.metrics?.starting_equity == null ? '—' : '₹' + paper.metrics.starting_equity.toLocaleString('en-IN')}</CardTitle></CardHeader></Card>
+          </div>
+          <div>
+            <h3 className="mb-2 text-sm font-semibold">Open positions</h3>
+            {paper.positions?.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Side</th><th className="py-2">Qty</th><th className="py-2">Entry</th><th className="py-2">Stop</th><th className="py-2">Target</th><th className="py-2">Strategy</th></tr></thead><tbody>{paper.positions.map((p,i)=><tr key={String(p.symbol)+i} className="border-b last:border-0"><td className="py-2 font-semibold">{p.symbol}</td><td className="py-2"><Badge variant="outline">BUY</Badge></td><td className="py-2">{p.quantity ?? '—'}</td><td className="py-2">{p.entry_price ?? '—'}</td><td className="py-2">{p.stop_loss ?? '—'}</td><td className="py-2">{p.target ?? '—'}</td><td className="py-2">{p.strategy ?? '—'}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No open positions.</p>}
+          </div>
+          <div>
+            <h3 className="mb-2 text-sm font-semibold">Completed trades (latest first)</h3>
+            {paper.trades?.length ? <div className="max-h-80 overflow-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Time</th><th className="py-2">Symbol</th><th className="py-2">Qty</th><th className="py-2">Entry</th><th className="py-2">Exit</th><th className="py-2">P&amp;L</th><th className="py-2">Reason</th></tr></thead><tbody>{paper.trades.slice().reverse().map((t,i)=><tr key={String(t.timestamp)+String(t.symbol)+i} className="border-b last:border-0"><td className="py-2 whitespace-nowrap">{t.timestamp ?? '—'}</td><td className="py-2 font-semibold">{t.symbol ?? '—'}</td><td className="py-2">{t.quantity ?? '—'}</td><td className="py-2">{t.entry_price ?? '—'}</td><td className="py-2">{t.exit_price ?? '—'}</td><td className={(Number(t.pnl) >= 0 ? 'text-emerald-600 ' : 'text-destructive ') + 'py-2'}>₹{Number(t.pnl || 0).toFixed(2)}</td><td className="py-2">{t.exit_reason ?? '—'}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No completed trades.</p>}
+          </div>
+          <p className="text-xs text-muted-foreground">Unrealised P&amp;L, cash, total equity and day P&amp;L are not supplied by the current paper ledger, so they are intentionally not estimated.</p>
+        </>}
+      </CardContent>
+    </Card>
+
     {strategies.length === 0 ? <Card><CardContent className="py-10 text-center">No Python strategies found. <Button asChild className="ml-2"><Link to="/python/new">Add strategy</Link></Button></CardContent></Card> : <>
       <div className="flex items-center gap-3"><span className="text-sm font-medium">Strategy</span><Select value={id} onValueChange={setId}><SelectTrigger className="max-w-md"><SelectValue placeholder="Select strategy" /></SelectTrigger><SelectContent>{strategies.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent></Select></div>
       {current && <>
