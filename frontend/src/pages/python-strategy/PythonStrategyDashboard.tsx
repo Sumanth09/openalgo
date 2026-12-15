@@ -3,7 +3,7 @@ import { Activity, ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import type { LogContent, LogFile, PythonStrategy, PythonStrategyContent } from '@/types/python-strategy'
-import type { OpenAlgoPaperTelemetry } from '@/api/python-strategy'
+import type { StrategyTelemetrySnapshot } from '@/api/python-strategy'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -45,10 +45,21 @@ export default function PythonStrategyDashboard() {
   const [log, setLog] = useState<LogContent | null>(null)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
-  const [paper, setPaper] = useState<OpenAlgoPaperTelemetry | null>(null)
-  const loadPaper = async () => {
-    try { setPaper(await pythonStrategyApi.getOpenAlgoPaperTelemetry()) }
-    catch { setPaper({ available: false, message: 'Paper ledger telemetry is unavailable.' }) }
+  const [telemetry, setTelemetry] = useState<StrategyTelemetrySnapshot[]>([])
+  const [selectedTelemetryId, setSelectedTelemetryId] = useState('')
+  const loadTelemetry = async () => {
+    try {
+      const result = await pythonStrategyApi.getStrategyTelemetry()
+      const rows = result.strategies || []
+      setTelemetry(rows)
+      setSelectedTelemetryId(previous => rows.some(row => row.strategy_id === previous) ? previous : (rows[0]?.strategy_id || ''))
+    } catch { setTelemetry([]) }
+  }
+  const selectedTelemetry = telemetry.find(row => row.strategy_id === selectedTelemetryId) || telemetry[0] || null
+  const formatMetric = (value: string | number | boolean | null | undefined) => {
+    if (value == null) return '—'
+    if (typeof value === 'number') return value.toLocaleString('en-IN', { maximumFractionDigits: 2 })
+    return String(value)
   }
   const current = strategies.find(s => s.id === id) || null
   const load = async (chosen?: string) => {
@@ -67,9 +78,9 @@ export default function PythonStrategyDashboard() {
     } catch { setError('Could not load strategy details. Check that Python Strategies is available, then refresh.') }
     finally { setBusy(false) }
   }
-  useEffect(() => { void load(''); void loadPaper() }, [])
+  useEffect(() => { void load(''); void loadTelemetry() }, [])
   useEffect(() => {
-    const timer = window.setInterval(() => { void loadPaper() }, 5000)
+    const timer = window.setInterval(() => { void loadTelemetry() }, 5000)
     return () => window.clearInterval(timer)
   }, [])
   useEffect(() => {
@@ -102,31 +113,44 @@ export default function PythonStrategyDashboard() {
 
     <Card>
       <CardHeader>
-        <CardTitle>OpenAlgo Upstox Paper Strategy</CardTitle>
-        <CardDescription>Read-only live ledger snapshot · Refreshes every 5 seconds · No broker orders are placed from this dashboard.</CardDescription>
+        <CardTitle>Live strategy telemetry</CardTitle>
+        <CardDescription>Read-only signals, positions, trades and metrics published by hosted strategies. Refreshes every 5 seconds.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {!paper?.available ? <p className="text-sm text-muted-foreground">{paper?.message || 'Waiting for paper ledger data.'}</p> : <>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="secondary">{paper.mode || 'PAPER'}</Badge>
-            <Badge variant="outline">{paper.broker || 'Upstox'}</Badge>
-            <span className="text-xs text-muted-foreground">Updated {paper.updated_at ? new Date(paper.updated_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</span>
+        {telemetry.length === 0 ? <p className="text-sm text-muted-foreground">No strategy snapshots received yet. The strategy must publish telemetry to shared Bot-Hosting storage.</p> : <>
+          <div className="flex flex-wrap items-center gap-3">
+            <label htmlFor="telemetry-strategy" className="text-sm font-medium">Published strategy</label>
+            <select id="telemetry-strategy" className="h-10 min-w-64 rounded-md border bg-background px-3 text-sm" value={selectedTelemetry?.strategy_id || ''} onChange={event => setSelectedTelemetryId(event.target.value)}>
+              {telemetry.map(row => <option key={row.strategy_id} value={row.strategy_id}>{row.strategy_name || row.strategy_id}</option>)}
+            </select>
+            <Badge variant="secondary">{selectedTelemetry?.mode || '—'}</Badge>
+            <Badge variant="outline">{selectedTelemetry?.status || '—'}</Badge>
+            <span className="text-xs text-muted-foreground">Updated {selectedTelemetry?.updated_at ? new Date(selectedTelemetry.updated_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</span>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <Card><CardHeader className="pb-2"><CardDescription>Open positions</CardDescription><CardTitle>{paper.positions?.length ?? 0}</CardTitle></CardHeader></Card>
-            <Card><CardHeader className="pb-2"><CardDescription>Completed trades</CardDescription><CardTitle>{paper.trades?.length ?? 0}</CardTitle></CardHeader></Card>
-            <Card><CardHeader className="pb-2"><CardDescription>Realised P&amp;L</CardDescription><CardTitle className={(paper.metrics?.realized_pnl ?? 0) >= 0 ? 'text-emerald-600' : 'text-destructive'}>₹{(paper.metrics?.realized_pnl ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</CardTitle></CardHeader></Card>
-            <Card><CardHeader className="pb-2"><CardDescription>Starting equity</CardDescription><CardTitle>{paper.metrics?.starting_equity == null ? '—' : '₹' + paper.metrics.starting_equity.toLocaleString('en-IN')}</CardTitle></CardHeader></Card>
-          </div>
-          <div>
-            <h3 className="mb-2 text-sm font-semibold">Open positions</h3>
-            {paper.positions?.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Side</th><th className="py-2">Qty</th><th className="py-2">Entry</th><th className="py-2">Stop</th><th className="py-2">Target</th><th className="py-2">Strategy</th></tr></thead><tbody>{paper.positions.map((p,i)=><tr key={String(p.symbol)+i} className="border-b last:border-0"><td className="py-2 font-semibold">{p.symbol}</td><td className="py-2"><Badge variant="outline">BUY</Badge></td><td className="py-2">{p.quantity ?? '—'}</td><td className="py-2">{p.entry_price ?? '—'}</td><td className="py-2">{p.stop_loss ?? '—'}</td><td className="py-2">{p.target ?? '—'}</td><td className="py-2">{p.strategy ?? '—'}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No open positions.</p>}
-          </div>
-          <div>
-            <h3 className="mb-2 text-sm font-semibold">Completed trades (latest first)</h3>
-            {paper.trades?.length ? <div className="max-h-80 overflow-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Time</th><th className="py-2">Symbol</th><th className="py-2">Qty</th><th className="py-2">Entry</th><th className="py-2">Exit</th><th className="py-2">P&amp;L</th><th className="py-2">Reason</th></tr></thead><tbody>{paper.trades.slice().reverse().map((t,i)=><tr key={String(t.timestamp)+String(t.symbol)+i} className="border-b last:border-0"><td className="py-2 whitespace-nowrap">{t.timestamp ?? '—'}</td><td className="py-2 font-semibold">{t.symbol ?? '—'}</td><td className="py-2">{t.quantity ?? '—'}</td><td className="py-2">{t.entry_price ?? '—'}</td><td className="py-2">{t.exit_price ?? '—'}</td><td className={(Number(t.pnl) >= 0 ? 'text-emerald-600 ' : 'text-destructive ') + 'py-2'}>₹{Number(t.pnl || 0).toFixed(2)}</td><td className="py-2">{t.exit_reason ?? '—'}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No completed trades.</p>}
-          </div>
-          <p className="text-xs text-muted-foreground">Unrealised P&amp;L, cash, total equity and day P&amp;L are not supplied by the current paper ledger, so they are intentionally not estimated.</p>
+          {selectedTelemetry && <>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <Card><CardHeader className="pb-2"><CardDescription>BUY signals</CardDescription><CardTitle>{selectedTelemetry.signals?.filter(s => String(s.signal || '').toUpperCase() === 'BUY').length ?? 0}</CardTitle></CardHeader></Card>
+              <Card><CardHeader className="pb-2"><CardDescription>SELL signals</CardDescription><CardTitle>{selectedTelemetry.signals?.filter(s => String(s.signal || '').toUpperCase() === 'SELL').length ?? 0}</CardTitle></CardHeader></Card>
+              <Card><CardHeader className="pb-2"><CardDescription>Open positions</CardDescription><CardTitle>{selectedTelemetry.positions?.length ?? 0}</CardTitle></CardHeader></Card>
+              <Card><CardHeader className="pb-2"><CardDescription>Completed trades</CardDescription><CardTitle>{selectedTelemetry.trades?.length ?? 0}</CardTitle></CardHeader></Card>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              {Object.entries(selectedTelemetry.metrics || {}).map(([key, value]) => <Card key={key}><CardHeader className="pb-2"><CardDescription>{key.replace(/_/g, ' ')}</CardDescription><CardTitle className="text-lg">{formatMetric(value)}</CardTitle></CardHeader></Card>)}
+            </div>
+            <div>
+              <h3 className="mb-2 text-sm font-semibold">BUY / SELL signals</h3>
+              {selectedTelemetry.signals?.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Signal</th><th className="py-2">Price</th><th className="py-2">Reason</th><th className="py-2">Score</th><th className="py-2">Time</th></tr></thead><tbody>{selectedTelemetry.signals.map((signal,i)=><tr key={String(signal.symbol)+String(signal.signal)+i} className="border-b last:border-0"><td className="py-2 font-semibold">{formatMetric(signal.symbol)}</td><td className="py-2"><Badge variant="outline">{formatMetric(signal.signal)}</Badge></td><td className="py-2">{formatMetric(signal.ltp ?? signal.price)}</td><td className="py-2">{formatMetric(signal.reason)}</td><td className="py-2">{formatMetric(signal.score)}</td><td className="py-2 whitespace-nowrap">{formatMetric(signal.timestamp)}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No current signals published.</p>}
+            </div>
+            <div>
+              <h3 className="mb-2 text-sm font-semibold">Open positions</h3>
+              {selectedTelemetry.positions?.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Symbol</th><th className="py-2">Side</th><th className="py-2">Qty</th><th className="py-2">Entry</th><th className="py-2">LTP</th><th className="py-2">Stop</th><th className="py-2">Target</th><th className="py-2">Unrealised P&amp;L</th></tr></thead><tbody>{selectedTelemetry.positions.map((position,i)=><tr key={String(position.symbol)+i} className="border-b last:border-0"><td className="py-2 font-semibold">{formatMetric(position.symbol)}</td><td className="py-2">{formatMetric(position.side)}</td><td className="py-2">{formatMetric(position.quantity ?? position.qty)}</td><td className="py-2">{formatMetric(position.entry_price ?? position.entry)}</td><td className="py-2">{formatMetric(position.ltp)}</td><td className="py-2">{formatMetric(position.stop_loss ?? position.stop)}</td><td className="py-2">{formatMetric(position.target_price ?? position.target)}</td><td className="py-2">{formatMetric(position.unrealized_pnl)}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No open positions.</p>}
+            </div>
+            <div>
+              <h3 className="mb-2 text-sm font-semibold">Completed trades</h3>
+              {selectedTelemetry.trades?.length ? <div className="max-h-80 overflow-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="py-2">Time</th><th className="py-2">Symbol</th><th className="py-2">Side</th><th className="py-2">Qty</th><th className="py-2">Entry</th><th className="py-2">Exit</th><th className="py-2">P&amp;L</th><th className="py-2">Reason</th></tr></thead><tbody>{selectedTelemetry.trades.slice().reverse().map((trade,i)=><tr key={String(trade.symbol)+String(trade.exit_time ?? trade.timestamp ?? trade.time)+i} className="border-b last:border-0"><td className="py-2 whitespace-nowrap">{formatMetric(trade.exit_time ?? trade.timestamp ?? trade.time)}</td><td className="py-2 font-semibold">{formatMetric(trade.symbol)}</td><td className="py-2">{formatMetric(trade.side)}</td><td className="py-2">{formatMetric(trade.quantity ?? trade.qty)}</td><td className="py-2">{formatMetric(trade.entry_price ?? trade.entry)}</td><td className="py-2">{formatMetric(trade.exit_price ?? trade.exit)}</td><td className="py-2">{formatMetric(trade.realized_pnl ?? trade.pnl)}</td><td className="py-2">{formatMetric(trade.exit_reason ?? trade.reason)}</td></tr>)}</tbody></table></div> : <p className="text-sm text-muted-foreground">No completed trades published.</p>}
+            </div>
+            {selectedTelemetry.errors?.length ? <div className="rounded border border-destructive/40 p-3 text-sm"><strong>Strategy-reported errors</strong><pre className="mt-2 whitespace-pre-wrap">{JSON.stringify(selectedTelemetry.errors, null, 2)}</pre></div> : null}
+          </>}
         </>}
       </CardContent>
     </Card>
