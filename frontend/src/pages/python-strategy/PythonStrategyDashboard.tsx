@@ -86,11 +86,41 @@ export default function PythonStrategyDashboard() {
   const current = strategies.find(s => s.id === id) || null
   // Tie live telemetry to the same selected Python strategy. A separate
   // telemetry dropdown can silently show another bot's positions and P&L.
-  const selectedTelemetry = telemetry.find(row =>
-    (row.strategy_file && row.strategy_file === current?.file_name) ||
-    row.strategy_id === id ||
-    (row.strategy_name && row.strategy_name === current?.name)
-  ) || null
+  const identityTokens = (value?: string) => (value || '')
+    .toLowerCase()
+    .replace(/\\.py$/i, '')
+    .split(/[^a-z0-9]+/)
+    .filter(token => token.length > 2 && !['strategy', 'python', 'script'].includes(token))
+  const selectedTelemetry = useMemo(() => {
+    if (!current) return null
+    const fileName = (current.file_name || '').toLowerCase()
+    const exact = telemetry.find(row =>
+      row.strategy_id === id ||
+      (!!row.strategy_file && row.strategy_file.toLowerCase() === fileName) ||
+      (!!row.strategy_name && row.strategy_name.toLowerCase() === current.name.toLowerCase())
+    )
+    if (exact) return exact
+    // Strategy records created in OpenAlgo can have a user-facing name/filename
+    // different from the publisher's canonical name. Use a conservative token
+    // match, and only accept a unique best match to avoid cross-strategy data.
+    const selectedTokens = new Set([
+      ...identityTokens(current.name),
+      ...identityTokens(current.file_name),
+    ])
+    const ranked = telemetry.map(row => {
+      const candidateTokens = new Set([
+        ...identityTokens(row.strategy_name),
+        ...identityTokens(row.strategy_file),
+        ...identityTokens(row.strategy_id),
+      ])
+      const overlap = [...selectedTokens].filter(token => candidateTokens.has(token)).length
+      return { row, overlap }
+    }).sort((a, b) => b.overlap - a.overlap)
+    return ranked.length && ranked[0].overlap >= 2 &&
+      (ranked.length === 1 || ranked[0].overlap > ranked[1].overlap)
+      ? ranked[0].row
+      : null
+  }, [telemetry, current, id])
   const load = useCallback(async (chosen?: string) => {
     setBusy(true); setError('')
     try {
