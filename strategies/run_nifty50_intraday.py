@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -40,4 +41,11 @@ scheduler.add_job(
     misfire_grace_time=3600,
 )
 logging.info("NIFTY50 intraday scheduler active; weekdays at 09:00 IST.")
+
+# If the host restarts during today's cash session, begin the paper monitor
+# immediately rather than waiting until tomorrow's 09:00 cron trigger.
+now = datetime.now(ZoneInfo("Asia/Kolkata"))
+if now.weekday() < 5 and time(9, 0) <= now.time() < time(15, 30):
+    guarded_run()
+
 scheduler.start()
