@@ -521,6 +521,7 @@ def main():
             ledger.save()
             publish_snapshot({
                 "strategy_id": "nifty50-intraday-upstox-paper",
+                "strategy_file": "nifty50_intraday_upstox_paper.py",
                 "strategy_name": STRATEGY_NAME, "broker": "Upstox",
                 "market": "NSE", "mode": "paper", "status": "completed",
                 "updated_at": now.isoformat(), "last_scan_at": now.isoformat(),
