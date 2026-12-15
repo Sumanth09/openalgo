@@ -613,6 +613,7 @@ def main():
     snapshot_time = datetime.now(TZ).isoformat()
     publish_snapshot({
         "strategy_id": "nifty500-swing-recommendations",
+        "strategy_file": "nifty500_swing_openalgo.py",
         "strategy_name": "NIFTY 500 Swing Signal Engine",
         "broker": "Upstox via OpenAlgo", "market": "NSE",
         "mode": "recommendation-only",
