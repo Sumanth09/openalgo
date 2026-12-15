@@ -19,6 +19,8 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import requests
 
+from dashboard_publisher import publish_snapshot
+
 # --- Credentials ---
 ACCESS_TOKEN = os.getenv("UPSTOX_ACCESS_TOKEN", "").strip()
 if not ACCESS_TOKEN:
@@ -422,9 +424,11 @@ def main():
 
     ledger = PaperLedger()
     key_to_sym = {v: k for k, v in sym_to_id.items()}
+    published_trade_count = 0
 
     while not STOP:
         now = now_ist()
+        current_signals = []
 
         # Auto-shutdown after 15:30 IST
         if now.hour > 15 or (now.hour == 15 and now.minute >= 30):
@@ -436,6 +440,32 @@ def main():
                 ltp = ltps.get(sym_to_id[sym])
                 if ltp:
                     ledger.close_position(sym, ltp, "EOD_EXIT")
+            final_trades = [
+                {
+                    "symbol": t.get("symbol"), "side": "LONG",
+                    "quantity": t.get("qty"), "entry_price": t.get("entry"),
+                    "exit_price": t.get("exit"), "realized_pnl": t.get("pnl"),
+                    "exit_reason": t.get("reason"), "exit_time": t.get("time"),
+                }
+                for t in ledger.trade_log
+            ]
+            publish_snapshot({
+                "strategy_id": "nifty50-intraday-upstox-paper",
+                "strategy_name": STRATEGY_NAME, "broker": "Upstox",
+                "market": "NSE", "mode": "paper", "status": "completed",
+                "updated_at": now.isoformat(), "last_scan_at": now.isoformat(),
+                "signals": [], "positions": [], "trades": final_trades,
+                "metrics": {
+                    "cash": round(ledger.cash, 2),
+                    "realized_pnl": round(ledger.realized_pnl, 2),
+                    "unrealized_pnl": 0.0,
+                    "day_pnl": round(ledger.cash - ledger.day_start_eq, 2),
+                    "equity": round(ledger.cash, 2),
+                    "total_trades": len(ledger.trade_log),
+                    "starting_capital": STARTING_CAPITAL,
+                },
+                "errors": [],
+            })
             print("@@STRATEGY_OUTPUT " + json.dumps({"status": "done"}))
             break
 
@@ -462,13 +492,70 @@ def main():
                 sig = evaluate(df)
                 if sig:
                     log.info(f"Signal: {sym} {sig}")
+                    current_signals.append({
+                        "symbol": sym, "signal": "BUY",
+                        "ltp": ltps_by_sym.get(sym, sig["price"]),
+                        "reason": sig["strategy"],
+                        "score": sig["score"], "stop_loss": sig["stop"],
+                        "target": sig["target"], "timestamp": now.isoformat(),
+                    })
                     if ledger.can_trade(ltps_by_key):
                         ledger.open_position(sym, sid, sig)
                 time.sleep(1.5)   # gentle throttle between symbol scans
 
-        # --- Dashboard outputs ---
-        eq      = ledger.equity(ltps_by_key)
+        # --- Publish a real snapshot to the remote dashboard (telemetry only) ---
+        eq = ledger.equity(ltps_by_key)
         day_pnl = eq - ledger.day_start_eq
+        position_rows = []
+        unrealized_pnl = 0.0
+        for symbol, pos in ledger.positions.items():
+            ltp = ltps_by_sym.get(symbol, pos["entry"])
+            upnl = (ltp - pos["entry"]) * pos["qty"]
+            unrealized_pnl += upnl
+            position_rows.append({
+                "symbol": symbol, "side": "LONG", "quantity": pos["qty"],
+                "entry_price": pos["entry"], "ltp": round(ltp, 2),
+                "stop_loss": pos["stop"], "target_price": pos["target"],
+                "unrealized_pnl": round(upnl, 2),
+            })
+        trade_rows = [
+            {
+                "symbol": t.get("symbol"), "side": "LONG",
+                "quantity": t.get("qty"), "entry_price": t.get("entry"),
+                "exit_price": t.get("exit"), "realized_pnl": t.get("pnl"),
+                "exit_reason": t.get("reason"), "exit_time": t.get("time"),
+            }
+            for t in ledger.trade_log
+        ]
+        new_sell_signals = [
+            {
+                "symbol": t.get("symbol"), "signal": "SELL",
+                "ltp": t.get("exit"), "reason": t.get("reason"),
+                "timestamp": t.get("time"),
+            }
+            for t in ledger.trade_log[published_trade_count:]
+        ]
+        snapshot_time = now_ist().isoformat()
+        publish_snapshot({
+            "strategy_id": "nifty50-intraday-upstox-paper",
+            "strategy_name": STRATEGY_NAME, "broker": "Upstox",
+            "market": "NSE", "mode": "paper", "status": "running",
+            "updated_at": snapshot_time, "last_scan_at": snapshot_time,
+            "signals": current_signals + new_sell_signals,
+            "positions": position_rows, "trades": trade_rows,
+            "metrics": {
+                "cash": round(ledger.cash, 2),
+                "realized_pnl": round(ledger.realized_pnl, 2),
+                "unrealized_pnl": round(unrealized_pnl, 2),
+                "day_pnl": round(day_pnl, 2), "equity": round(eq, 2),
+                "total_trades": len(ledger.trade_log),
+                "starting_capital": STARTING_CAPITAL,
+            },
+            "errors": [],
+        })
+        published_trade_count = len(ledger.trade_log)
+
+        # --- Existing console outputs (unchanged) ---
         print("@@STRATEGY_OUTPUT " + json.dumps({
             "cash":           round(ledger.cash, 2),
             "realized_pnl":   round(ledger.realized_pnl, 2),
