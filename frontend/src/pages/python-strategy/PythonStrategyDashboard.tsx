@@ -235,7 +235,7 @@ export default function PythonStrategyDashboard() {
             <Badge variant="secondary">{selectedTelemetry.mode || '—'}</Badge>
             <Badge variant="outline">{selectedTelemetry?.status || '—'}</Badge>
             <span className="text-xs text-muted-foreground">Updated {selectedTelemetry.updated_at ? new Date(selectedTelemetry.updated_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</span>
-          </div> : <p className="text-sm text-muted-foreground">{current ? 'No live snapshot has been published by the selected strategy yet.' : 'Select a strategy to view its live signals, positions and trades.'}</p>}
+          </div>
           {selectedTelemetry && <>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Card><CardHeader className="pb-2"><CardDescription>BUY signals</CardDescription><CardTitle>{selectedTelemetry.signals?.filter(s => String(s.signal || '').toUpperCase() === 'BUY').length ?? 0}</CardTitle></CardHeader></Card>
