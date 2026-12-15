@@ -143,3 +143,4 @@ else:
 print(f"[Bot-Hosting] Starting OpenAlgo on 0.0.0.0:{server_port} ({public_url})", flush=True)
 os.execv(sys.executable, [sys.executable, str(ROOT / "app.py")])
 # Rebuild marker: deploy strategy dashboard run-log telemetry fallback (2026-12-15).
+# Rebuild marker: fix JSX and deploy log-backed strategy telemetry (2026-12-15).
