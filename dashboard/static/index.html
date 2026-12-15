@@ -10,7 +10,7 @@
 main{max-width:1440px;margin:auto;padding:26px}header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:22px}
 h1{font-size:24px;margin:0 0 4px}h2{font-size:16px;margin:0 0 14px}.muted,.hint{color:var(--muted)}.hint{font-size:12px}
 select,button{background:var(--panel);border:1px solid var(--line);color:var(--text);padding:10px 12px;border-radius:9px;font:inherit}
-select{min-width:270px}.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}
+select{min-width:270px}.cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:18px 0}
 .card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:16px}.card small{color:var(--muted)}.value{font-size:23px;font-weight:700;margin-top:6px}
 .meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.pill{border:1px solid var(--line);border-radius:30px;padding:4px 9px;color:var(--muted);font-size:12px}
 .tabs{display:flex;gap:8px;margin:18px 0}.tabs button.active{background:#203553;border-color:#4c719f}
@@ -31,6 +31,8 @@ select{min-width:270px}.cards{display:grid;grid-template-columns:repeat(4,minmax
  <div class="card"><small>SELL signals</small><div class="value sell" id="sellCount">—</div></div>
  <div class="card"><small>Open positions</small><div class="value" id="positionCount">—</div></div>
  <div class="card"><small>Realised P&amp;L</small><div class="value" id="realized">—</div></div>
+ <div class="card"><small>Unrealised P&amp;L</small><div class="value" id="unrealized">—</div></div>
+ <div class="card"><small>Day P&amp;L</small><div class="value" id="dayPnl">—</div></div>
 </div>
 <div class="tabs">
  <button class="active" data-tab="signals">Stocks &amp; Signals</button>
@@ -50,7 +52,7 @@ const pick=(o,...keys)=>{for(const k of keys)if(o&&o[k]!==undefined&&o[k]!==null
 function cell(v){return fmt(v)}
 function table(rows,cols){if(!rows||!rows.length)return '<div class="empty">No records published for this section.</div>';return '<div class="table-wrap"><table><thead><tr>'+cols.map(c=>'<th>'+c[0]+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+cols.map(c=>{let v=pick(r,...c[1]);let cls='';if(c[2]){const s=String(v||'').toUpperCase();cls=s.includes('BUY')||s.includes('LONG')?'buy':s.includes('SELL')||s.includes('SHORT')?'sell':s.includes('HOLD')?'hold':''}return '<td class="'+cls+'">'+cell(v)+'</td>'}).join('')+'</tr>').join('')+'</tbody></table></div>'}
 async function loadList(){try{const res=await fetch('/api/strategies');const data=await res.json();snapshots=data.strategies||[];const sel=$('strategySelect');const old=selected;sel.innerHTML=snapshots.length?'':'<option value="">No strategy data received</option>';snapshots.forEach(s=>{const o=document.createElement('option');o.value=s.strategy_id;o.textContent=s.strategy_name+' · '+s.broker+' · '+s.mode;sel.appendChild(o)});if(snapshots.length){selected=snapshots.some(s=>s.strategy_id===old)?old:snapshots[0].strategy_id;sel.value=selected;render()}else clearUI()}catch(e){$('content').innerHTML='<div class="empty error">Unable to load dashboard API.</div>'}}
-function clearUI(){['buyCount','sellCount','positionCount','realized'].forEach(x=>$(x).textContent='—');$('strategyMeta').textContent='No strategy has published data yet.';$('content').innerHTML='<div class="empty">Waiting for strategies to publish their first snapshot.</div>'}
+function clearUI(){['buyCount','sellCount','positionCount','realized','unrealized','dayPnl'].forEach(x=>$(x).textContent='—');$('strategyMeta').textContent='No strategy has published data yet.';$('content').innerHTML='<div class="empty">Waiting for strategies to publish their first snapshot.</div>'}
 function render(){const s=snapshots.find(x=>x.strategy_id===selected);if(!s){clearUI();return}
 const signals=s.signals||[],positions=s.positions||[],trades=s.trades||[];
 $('strategyMeta').innerHTML='<b>'+fmt(s.strategy_name)+'</b><span class="meta"><span class="pill">'+fmt(s.broker)+'</span><span class="pill">'+fmt(s.market)+'</span><span class="pill">'+fmt(s.mode).toUpperCase()+'</span><span class="pill">'+fmt(s.status).toUpperCase()+'</span><span class="pill">Last scan: '+fmt(s.last_scan_at)+'</span></span>';
@@ -59,9 +61,13 @@ $('sellCount').textContent=signals.filter(x=>String(pick(x,'signal','action','si
 $('positionCount').textContent=positions.length;
 $('realized').textContent=fmt(pick(s.metrics,'realized_pnl','realised_pnl'));
 $('realized').className='value '+(Number(pick(s.metrics,'realized_pnl','realised_pnl')||0)>=0?'positive':'negative');
+$('unrealized').textContent=fmt(pick(s.metrics,'unrealized_pnl','unrealised_pnl'));
+$('unrealized').className='value '+(Number(pick(s.metrics,'unrealized_pnl','unrealised_pnl')||0)>=0?'positive':'negative');
+$('dayPnl').textContent=fmt(pick(s.metrics,'day_pnl','daily_pnl'));
+$('dayPnl').className='value '+(Number(pick(s.metrics,'day_pnl','daily_pnl')||0)>=0?'positive':'negative');
 $('updated').textContent='Updated: '+fmt(s.updated_at)+' · auto-refresh 5s';
 const configs={
-signals:['Stocks scanned and current decisions',signals,[['Stock',['symbol','stock','tradingsymbol']],['LTP',['ltp','last_price','price']],['Signal',['signal','action','side'],true],['Reason',['reason','signal_reason','description']],['Time',['timestamp','time','created_at']]]],
+signals:['Stocks scanned and current decisions',signals,[['Stock',['symbol','stock','tradingsymbol']],['Price / Close',['ltp','last_price','price']],['Signal',['signal','action','side'],true],['Score',['score']],['Reason',['reason','signal_reason','description']],['Time',['timestamp','time','created_at']]]],
 positions:['Open positions',positions,[['Stock',['symbol','stock','tradingsymbol']],['Side',['side','direction'],true],['Qty',['quantity','qty']],['Entry',['entry_price','average_price','entry']],['LTP',['ltp','last_price','current_price']],['Stop loss',['stop_loss','sl']],['Target',['target','target_price']],['Unrealised P&L',['unrealized_pnl','unrealised_pnl','pnl']]]],
 trades:['Completed trades',trades,[['Stock',['symbol','stock','tradingsymbol']],['Side',['side','direction']],['Qty',['quantity','qty']],['Entry',['entry_price','entry']],['Exit',['exit_price','exit']],['Exit reason',['exit_reason','reason']],['Realised P&L',['realized_pnl','realised_pnl','pnl']],['Closed',['exit_time','closed_at','timestamp']]]],
 health:['Strategy health',null,null]};
