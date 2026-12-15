@@ -46,22 +46,26 @@ export default function PythonStrategyDashboard() {
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [telemetry, setTelemetry] = useState<StrategyTelemetrySnapshot[]>([])
-  const [selectedTelemetryId, setSelectedTelemetryId] = useState('')
   const loadTelemetry = useCallback(async () => {
     try {
       const result = await pythonStrategyApi.getStrategyTelemetry()
       const rows = result.strategies || []
       setTelemetry(rows)
-      setSelectedTelemetryId(previous => rows.some(row => row.strategy_id === previous) ? previous : (rows[0]?.strategy_id || ''))
     } catch { setTelemetry([]) }
   }, [])
-  const selectedTelemetry = telemetry.find(row => row.strategy_id === selectedTelemetryId) || telemetry[0] || null
   const formatMetric = (value: string | number | boolean | null | undefined) => {
     if (value == null) return '—'
     if (typeof value === 'number') return value.toLocaleString('en-IN', { maximumFractionDigits: 2 })
     return String(value)
   }
   const current = strategies.find(s => s.id === id) || null
+  // Tie live telemetry to the same selected Python strategy. A separate
+  // telemetry dropdown can silently show another bot's positions and P&L.
+  const selectedTelemetry = telemetry.find(row =>
+    (row.strategy_file && row.strategy_file === current?.file_name) ||
+    row.strategy_id === id ||
+    (row.strategy_name && row.strategy_name === current?.name)
+  ) || null
   const load = useCallback(async (chosen?: string) => {
     setBusy(true); setError('')
     try {
@@ -108,6 +112,7 @@ export default function PythonStrategyDashboard() {
       <Button variant="outline" onClick={() => void load(id)} disabled={busy}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>
     </div>
     {error && <div role="alert" className="rounded border border-destructive/40 p-3 text-sm text-destructive">{error}</div>}
+    {strategies.length > 0 && <div className="flex items-center gap-3"><span className="text-sm font-medium">Strategy</span><Select value={id} onValueChange={setId}><SelectTrigger className="max-w-md"><SelectValue placeholder="Select strategy" /></SelectTrigger><SelectContent>{strategies.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent></Select></div>}
 
     <Card>
       <CardHeader>
@@ -116,15 +121,12 @@ export default function PythonStrategyDashboard() {
       </CardHeader>
       <CardContent className="space-y-4">
         {telemetry.length === 0 ? <p className="text-sm text-muted-foreground">No strategy snapshots received yet. The strategy must publish telemetry to shared Bot-Hosting storage.</p> : <>
-          <div className="flex flex-wrap items-center gap-3">
-            <label htmlFor="telemetry-strategy" className="text-sm font-medium">Published strategy</label>
-            <select id="telemetry-strategy" className="h-10 min-w-64 rounded-md border bg-background px-3 text-sm" value={selectedTelemetry?.strategy_id || ''} onChange={event => setSelectedTelemetryId(event.target.value)}>
-              {telemetry.map(row => <option key={row.strategy_id} value={row.strategy_id}>{row.strategy_name || row.strategy_id}</option>)}
-            </select>
-            <Badge variant="secondary">{selectedTelemetry?.mode || '—'}</Badge>
+          {selectedTelemetry ? <div className="flex flex-wrap items-center gap-3">
+            <span className="text-sm font-medium">{current?.name || selectedTelemetry.strategy_name || selectedTelemetry.strategy_id}</span>
+            <Badge variant="secondary">{selectedTelemetry.mode || '—'}</Badge>
             <Badge variant="outline">{selectedTelemetry?.status || '—'}</Badge>
-            <span className="text-xs text-muted-foreground">Updated {selectedTelemetry?.updated_at ? new Date(selectedTelemetry.updated_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</span>
-          </div>
+            <span className="text-xs text-muted-foreground">Updated {selectedTelemetry.updated_at ? new Date(selectedTelemetry.updated_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</span>
+          </div> : <p className="text-sm text-muted-foreground">{current ? 'No live snapshot has been published by the selected strategy yet.' : 'Select a strategy to view its live signals, positions and trades.'}</p>}
           {selectedTelemetry && <>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Card><CardHeader className="pb-2"><CardDescription>BUY signals</CardDescription><CardTitle>{selectedTelemetry.signals?.filter(s => String(s.signal || '').toUpperCase() === 'BUY').length ?? 0}</CardTitle></CardHeader></Card>
@@ -154,7 +156,6 @@ export default function PythonStrategyDashboard() {
     </Card>
 
     {strategies.length === 0 ? <Card><CardContent className="py-10 text-center">No Python strategies found. <Button asChild className="ml-2"><Link to="/python/new">Add strategy</Link></Button></CardContent></Card> : <>
-      <div className="flex items-center gap-3"><span className="text-sm font-medium">Strategy</span><Select value={id} onValueChange={setId}><SelectTrigger className="max-w-md"><SelectValue placeholder="Select strategy" /></SelectTrigger><SelectContent>{strategies.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent></Select></div>
       {current && <>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Card><CardHeader className="pb-2"><CardDescription>Status</CardDescription><CardTitle className="capitalize">{current.status}</CardTitle></CardHeader><CardContent><Badge variant={current.status === 'error' ? 'destructive' : 'secondary'}>{current.status_message || current.status}</Badge></CardContent></Card>
