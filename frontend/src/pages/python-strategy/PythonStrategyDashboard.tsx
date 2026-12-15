@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Activity, ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router'
 import { pythonStrategyApi } from '@/api/python-strategy'
@@ -47,14 +47,14 @@ export default function PythonStrategyDashboard() {
   const [error, setError] = useState('')
   const [telemetry, setTelemetry] = useState<StrategyTelemetrySnapshot[]>([])
   const [selectedTelemetryId, setSelectedTelemetryId] = useState('')
-  const loadTelemetry = async () => {
+  const loadTelemetry = useCallback(async () => {
     try {
       const result = await pythonStrategyApi.getStrategyTelemetry()
       const rows = result.strategies || []
       setTelemetry(rows)
       setSelectedTelemetryId(previous => rows.some(row => row.strategy_id === previous) ? previous : (rows[0]?.strategy_id || ''))
     } catch { setTelemetry([]) }
-  }
+  }, [])
   const selectedTelemetry = telemetry.find(row => row.strategy_id === selectedTelemetryId) || telemetry[0] || null
   const formatMetric = (value: string | number | boolean | null | undefined) => {
     if (value == null) return '—'
@@ -62,7 +62,7 @@ export default function PythonStrategyDashboard() {
     return String(value)
   }
   const current = strategies.find(s => s.id === id) || null
-  const load = async (chosen?: string) => {
+  const load = useCallback(async (chosen?: string) => {
     setBusy(true); setError('')
     try {
       const list = await pythonStrategyApi.getStrategies()
@@ -77,24 +77,22 @@ export default function PythonStrategyDashboard() {
       setLog(latest ? await pythonStrategyApi.getLogContent(sid, latest.name) : null)
     } catch { setError('Could not load strategy details. Check that Python Strategies is available, then refresh.') }
     finally { setBusy(false) }
-  }
-  useEffect(() => { void load(''); void loadTelemetry() }, [])
-  useEffect(() => {
-    const timer = window.setInterval(() => { void loadTelemetry() }, 5000)
-    return () => window.clearInterval(timer)
-  }, [])
-  useEffect(() => {
-    if (!id) return
-    let alive = true
-    Promise.all([pythonStrategyApi.getStrategyContent(id), pythonStrategyApi.getLogFiles(id)]).then(async ([c,f]) => {
-      if (!alive) return
+  }, [id])
+  const loadSelectedStrategy = useCallback(async (strategyId: string) => {
+    try {
+      const [c, f] = await Promise.all([pythonStrategyApi.getStrategyContent(strategyId), pythonStrategyApi.getLogFiles(strategyId)])
       setCode(c); setFiles(f)
       const latest = f.slice().sort((a,b) => new Date(b.last_modified).getTime() - new Date(a.last_modified).getTime())[0]
       setLogName(latest?.name || '')
-      setLog(latest ? await pythonStrategyApi.getLogContent(id, latest.name) : null)
-    }).catch(() => { if (alive) setError('Unable to load selected strategy details.') })
-    return () => { alive = false }
-  }, [id])
+      setLog(latest ? await pythonStrategyApi.getLogContent(strategyId, latest.name) : null)
+    } catch { setError('Unable to load selected strategy details.') }
+  }, [])
+  useEffect(() => { void load(''); void loadTelemetry() }, [load, loadTelemetry])
+  useEffect(() => {
+    const timer = window.setInterval(() => { void loadTelemetry() }, 5000)
+    return () => window.clearInterval(timer)
+  }, [loadTelemetry])
+  useEffect(() => { if (id) void loadSelectedStrategy(id) }, [id, loadSelectedStrategy])
   const signals = useMemo(() => parseSignals(log?.content || ''), [log])
   const config = useMemo(() => configLines(code?.content || ''), [code])
   const executionOff = /EXECUTE_ORDERS\s*=\s*False|NIFTY500_ENABLE_ANALYZE_ORDERS\s*=\s*["']?NO/i.test(code?.content || '')
