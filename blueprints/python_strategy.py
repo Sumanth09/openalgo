@@ -3167,85 +3167,25 @@ def _streams_should_stop() -> bool:
 
 
 
-@python_strategy_bp.route("/api/telemetry/openalgo-paper")
+@python_strategy_bp.route("/api/telemetry/strategies")
 @check_session_validity
-def api_get_openalgo_paper_telemetry():
-    """Read-only snapshot of the hosted Upstox paper ledger for the Strategy Dashboard."""
-    state_path = Path(os.getenv(
-        "OPENALGO_PAPER_STATE_PATH",
-        "/home/container/data/kitebot_openalgo/paper_state.json",
+def api_get_strategy_telemetry():
+    """Return read-only snapshots published by hosted strategy processes."""
+    telemetry_dir = Path(os.getenv(
+        "OPENALGO_STRATEGY_TELEMETRY_DIR",
+        str(Path(__file__).resolve().parents[1] / "data" / "strategy_telemetry"),
     ))
-    trades_path = Path(os.getenv(
-        "OPENALGO_PAPER_TRADES_PATH",
-        "/home/container/data/kitebot_openalgo/paper_trades.csv",
-    ))
-    if not state_path.is_file():
-        return jsonify({"available": False, "message": "Paper state file not found"}), 200
-
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-        raw_positions = state.get("positions") or {}
-        positions = []
-        for symbol, item in raw_positions.items():
-            if not isinstance(item, dict):
-                continue
-            positions.append({
-                "symbol": str(symbol),
-                "side": "BUY",
-                "quantity": item.get("qty"),
-                "entry_price": item.get("entry"),
-                "stop_loss": item.get("stop"),
-                "target": item.get("target"),
-                "bars": item.get("bars"),
-                "strategy": item.get("strategy"),
-            })
-
-        trades = []
-        realized_pnl = 0.0
-        if trades_path.is_file():
-            with trades_path.open("r", encoding="utf-8-sig", newline="") as handle:
-                for row in csv.DictReader(handle):
-                    try:
-                        pnl = float(row.get("pnl") or 0)
-                    except (TypeError, ValueError):
-                        pnl = 0.0
-                    realized_pnl += pnl
-                    trades.append({
-                        "timestamp": row.get("timestamp"),
-                        "symbol": row.get("symbol"),
-                        "action": row.get("action"),
-                        "quantity": row.get("qty"),
-                        "entry_price": row.get("entry_price"),
-                        "exit_price": row.get("exit_price"),
-                        "pnl": pnl,
-                        "exit_reason": row.get("exit_reason"),
-                        "strategy": row.get("strategy"),
-                    })
-
-        return jsonify({
-            "available": True,
-            "strategy_id": "openalgo_upstox_paper",
-            "strategy_name": "OpenAlgo Upstox Paper Strategy",
-            "broker": "Upstox",
-            "mode": "PAPER",
-            "status": "running",
-            "updated_at": datetime.fromtimestamp(
-                state_path.stat().st_mtime, tz=IST
-            ).isoformat(),
-            "positions": positions,
-            "trades": trades[-100:],
-            "metrics": {
-                "realized_pnl": round(realized_pnl, 2),
-                "starting_equity": state.get("day_start_equity"),
-                "unrealized_pnl": None,
-                "equity": None,
-                "cash": None,
-                "day_pnl": None,
-            },
-        })
-    except (OSError, json.JSONDecodeError, TypeError, AttributeError) as exc:
-        logger.exception("Unable to read OpenAlgo paper telemetry")
-        return jsonify({"available": False, "message": "Unable to read paper ledger"}), 200
+    snapshots = []
+    if telemetry_dir.is_dir():
+        for snapshot_path in telemetry_dir.glob("*.json"):
+            try:
+                snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+                if isinstance(snapshot, dict) and snapshot.get("strategy_id"):
+                    snapshots.append(snapshot)
+            except (OSError, json.JSONDecodeError, TypeError):
+                logger.warning("Skipping unreadable strategy telemetry file: %s", snapshot_path.name)
+    snapshots.sort(key=lambda item: str(item.get("updated_at", "")), reverse=True)
+    return jsonify({"available": True, "strategies": snapshots})
 
 
 @python_strategy_bp.route("/api/strategy/<strategy_id>")
