@@ -9,6 +9,27 @@ import type {
   StrategyExchangeList,
 } from '@/types/python-strategy'
 import type { ApiResponse } from '@/types/trading'
+
+export type OpenAlgoPaperTelemetry = {
+  available: boolean
+  message?: string
+  strategy_id?: string
+  strategy_name?: string
+  broker?: string
+  mode?: string
+  status?: string
+  updated_at?: string
+  positions?: Array<Record<string, string | number | null>>
+  trades?: Array<Record<string, string | number | null>>
+  metrics?: {
+    realized_pnl?: number | null
+    starting_equity?: number | null
+    unrealized_pnl?: number | null
+    equity?: number | null
+    cash?: number | null
+    day_pnl?: number | null
+  }
+}
 import { webClient } from './client'
 
 export const pythonStrategyApi = {
@@ -21,6 +42,12 @@ export const pythonStrategyApi = {
   getExchanges: async (): Promise<StrategyExchangeList> => {
     const response = await webClient.get<Partial<StrategyExchangeList>>('/python/api/exchanges')
     return { exchanges: response.data.exchanges || [], default: response.data.default || '' }
+  },
+
+  /** Read-only paper ledger telemetry for the hosted OpenAlgo strategy. */
+  getOpenAlgoPaperTelemetry: async (): Promise<OpenAlgoPaperTelemetry> => {
+    const response = await webClient.get<OpenAlgoPaperTelemetry>('/python/api/telemetry/openalgo-paper')
+    return response.data
   },
 
   /**
