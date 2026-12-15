@@ -12,6 +12,7 @@ import type { ApiResponse } from '@/types/trading'
 
 export type StrategyTelemetrySnapshot = {
   strategy_id: string
+  strategy_file?: string
   strategy_name?: string
   broker?: string
   market?: string
