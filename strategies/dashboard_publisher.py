@@ -1,38 +1,34 @@
-"""Read-only publisher for strategy snapshots to the Bot-Hosting dashboard."""
+"""Atomic, local, read-only strategy telemetry publisher for OpenAlgo."""
 from __future__ import annotations
-
-import json
-import os
-import urllib.request
+import json, os, re
+from pathlib import Path
 from typing import Any
 
-DEFAULT_DASHBOARD_URL = "https://fi8.bot-hosting.cloud:26186"
-
+def telemetry_dir() -> Path:
+    configured = os.getenv("OPENALGO_STRATEGY_TELEMETRY_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path(__file__).resolve().parents[1] / "data" / "strategy_telemetry"
 
 def publish_snapshot(snapshot: dict[str, Any]) -> bool:
-    """Best-effort telemetry only; never raises into or changes strategy execution."""
-    token = os.getenv("DASHBOARD_API_TOKEN", "").strip()
-    if not token:
-        return False
-    base_url = os.getenv("STRATEGY_DASHBOARD_URL", DEFAULT_DASHBOARD_URL).rstrip("/")
-    strategy_id = str(snapshot.get("strategy_id", "")).strip()
-    if not strategy_id:
-        return False
-    body = json.dumps(snapshot, ensure_ascii=False, default=str).encode("utf-8")
-    request = urllib.request.Request(
-        f"{base_url}/api/strategies/{strategy_id}",
-        data=body,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-        method="POST",
-    )
+    """Atomically publish telemetry; failures never affect strategy execution."""
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            response.read(1024)
+        strategy_id = str(snapshot.get("strategy_id", "")).strip()
+        if not strategy_id or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", strategy_id):
+            return False
+        directory = telemetry_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / f"{strategy_id}.json"
+        temporary = directory / f".{strategy_id}.{os.getpid()}.tmp"
+        payload = dict(snapshot)
+        payload.setdefault("strategy_id", strategy_id)
+        payload.setdefault("updated_at", "")
+        with temporary.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, default=str)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, destination)
         return True
     except Exception as exc:
-        print(f"[DASHBOARD] snapshot publish failed for {strategy_id}: {exc}", flush=True)
+        print(f"[DASHBOARD] local snapshot publish failed: {exc}", flush=True)
         return False
