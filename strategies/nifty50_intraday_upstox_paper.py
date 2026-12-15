@@ -307,6 +307,9 @@ class PaperLedger:
         self.positions: dict[str, dict] = {}
         self.trade_log: list[dict] = []
         self.bars_held: dict[str, int] = {}
+        # A symbol stopped out today is blocked from re-entry until the next
+        # NSE session. This prevents repeated same-signal stop/re-entry loops.
+        self.stop_loss_blocked_symbols: set[str] = set()
         self.session_date = now_ist().date().isoformat()
         self.load()
 
@@ -332,7 +335,13 @@ class PaperLedger:
             saved_date = str(saved.get("session_date") or "")
             if saved_date == self.session_date:
                 self.day_start_eq = float(saved.get("day_start_eq", self.cash))
+                self.stop_loss_blocked_symbols = {
+                    str(symbol).upper()
+                    for symbol in (saved.get("stop_loss_blocked_symbols") or [])
+                }
             else:
+                # Stop-loss blocks are session-scoped; clear them on a new day.
+                self.stop_loss_blocked_symbols = set()
                 # New trading day: preserve cash/positions/history but reset the
                 # daily-loss baseline to the restored book's entry-marked equity.
                 self.day_start_eq = self.cash + sum(
@@ -360,6 +369,7 @@ class PaperLedger:
                 "positions": self.positions,
                 "trade_log": self.trade_log[-1000:],
                 "bars_held": self.bars_held,
+                "stop_loss_blocked_symbols": sorted(self.stop_loss_blocked_symbols),
             }
             with temporary.open("w", encoding="utf-8") as handle:
                 json.dump(payload, handle, ensure_ascii=False)
@@ -383,7 +393,7 @@ class PaperLedger:
             log.warning("Max drawdown hit — no new trades")
             return False
         day_pnl = eq - self.day_start_eq
-        if day_pnl < -STARTING_CAPITAL * MAX_DAILY_LOSS_PCT / 100:
+        if day_pnl <= -STARTING_CAPITAL * MAX_DAILY_LOSS_PCT / 100:
             log.warning("Daily loss limit hit — no new trades")
             return False
         if len(self.positions) >= MAX_OPEN_POSITIONS:
@@ -394,6 +404,13 @@ class PaperLedger:
         return True
 
     def open_position(self, symbol: str, instrument_key: str, sig: dict):
+        symbol = symbol.upper()
+        if symbol in self.stop_loss_blocked_symbols:
+            log.info("%s: re-entry blocked for the rest of today's session after STOP_LOSS.", symbol)
+            return
+        if symbol in self.positions:
+            log.warning("%s: duplicate paper entry rejected; position is already open.", symbol)
+            return
         price  = sig["price"] * (1 + SLIPPAGE_PCT)
         risk   = STARTING_CAPITAL * RISK_PER_TRADE_PCT / 100
         sl_pts = price - sig["stop"]
@@ -443,6 +460,12 @@ class PaperLedger:
             "score":    pos["score"],
         }
         self.trade_log.append(row)
+        if reason == "STOP_LOSS":
+            self.stop_loss_blocked_symbols.add(symbol.upper())
+            log.warning(
+                "%s: STOP_LOSS recorded; further entries in this symbol are blocked until next session.",
+                symbol,
+            )
         self.save()
         log.info(f"[PAPER SELL] {symbol} qty={pos['qty']} @ {exit_price:.2f}  pnl={pnl:+.2f}  reason={reason}")
 
@@ -558,6 +581,8 @@ def main():
         if ledger.can_trade(ltps_by_key):
             for sym, sid in sym_to_id.items():
                 if sym in ledger.positions:
+                    continue
+                if sym in ledger.stop_loss_blocked_symbols:
                     continue
                 df  = fetch_bars(sid, sym)
                 sig = evaluate(df)
